@@ -1,0 +1,167 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Varsayılan: SQLite (file:./dev.db). Sunucuda PostgreSQL kullanacaksan provider/url değiştir.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+/// Öğrenci / personel kaydı: giriş e-posta veya studentNumber ile; şifre bcrypt ile saklanır.
+model User {
+  id              Int            @id @default(autoincrement())
+  name            String
+  email           String         @unique
+  password        String
+  role            String         @default("STUDENT")
+  /// Okul / OBS öğrenci numarası; yönetici atar, profilde gösterilir.
+  studentNumber   String?        @unique
+  /// Öğrenci fotoğrafı (HTTPS URL); OBS benzeri profil.
+  avatarUrl       String?
+  programClassId  Int?
+  programClass    ProgramClass?  @relation(fields: [programClassId], references: [id], onDelete: SetNull)
+  /// Öğrencinin danışman / iletişim öğretim üyesi (opsiyonel; mesaj varsayılan alıcı).
+  advisorUserId   Int?
+  advisor         User?          @relation("StudentAdvisor", fields: [advisorUserId], references: [id], onDelete: SetNull)
+  advisees        User[]         @relation("StudentAdvisor")
+  createdAt       DateTime       @default(now())
+  feedbacksSent   Feedback[]     @relation("FeedbackAuthor")
+  feedbacksRecv   Feedback[]     @relation("FeedbackRecipient")
+  announcements   Announcement[]
+  events            Event[]
+}
+
+model Faculty {
+  id           Int          @id @default(autoincrement())
+  name         String
+  sortOrder    Int          @default(0)
+  departments  Department[]
+}
+
+model Department {
+  id                   Int            @id @default(autoincrement())
+  facultyId            Int
+  faculty              Faculty        @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  name                 String
+  programDurationYears Int
+  programClasses       ProgramClass[]
+  classrooms           Classroom[]
+
+  @@unique([facultyId, name])
+}
+
+model ProgramClass {
+  id              Int                   @id @default(autoincrement())
+  departmentId    Int
+  department      Department            @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  classYear       Int
+  scheduleEntries CourseScheduleEntry[]
+  users           User[]
+
+  @@unique([departmentId, classYear])
+}
+
+model CourseScheduleEntry {
+  id             Int          @id @default(autoincrement())
+  programClassId Int
+  programClass   ProgramClass @relation(fields: [programClassId], references: [id], onDelete: Cascade)
+  dayOfWeek      String
+  weekdayIndex   Int          @default(1)
+  sortOrder      Int          @default(0)
+  lessonKind     String       @default("THEORY")
+  timeSlot       String
+  /// Örn. BMÜ 210, YZM 201
+  courseCode     String?
+  courseName     String
+  classroom      String
+  instructor     String
+  createdAt      DateTime     @default(now())
+}
+
+model Feedback {
+  id              Int        @id @default(autoincrement())
+  userId          Int
+  user            User       @relation("FeedbackAuthor", fields: [userId], references: [id], onDelete: Cascade)
+  /// Mesajın gideceği kullanıcı (öğretim üyesi veya yönetici veya öğrenci).
+  recipientUserId Int?
+  recipient       User?      @relation("FeedbackRecipient", fields: [recipientUserId], references: [id], onDelete: SetNull)
+  /// Yanıt zinciri: üst mesaj.
+  parentId        Int?
+  parent            Feedback?  @relation("FeedbackReplies", fields: [parentId], references: [id], onDelete: SetNull)
+  replies           Feedback[] @relation("FeedbackReplies")
+  /// Konu kökü (ilk mesajın id’si); kök kayıtta kendi id’si ile güncellenir.
+  threadRootId    Int?
+  title           String
+  message         String
+  status          String     @default("PENDING")
+  createdAt       DateTime   @default(now())
+}
+
+model Announcement {
+  id        Int      @id @default(autoincrement())
+  title     String
+  content   String
+  category  String   @default("General")
+  date      DateTime
+  authorId  Int
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+}
+
+model Event {
+  id        Int      @id @default(autoincrement())
+  title     String
+  content   String
+  category  String   @default("General")
+  location  String   @default("Campus")
+  date      DateTime
+  authorId  Int
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+}
+
+model Schedule {
+  id         Int      @id @default(autoincrement())
+  day        String
+  course     String
+  time       String
+  classroom  String
+  instructor String
+  createdAt  DateTime @default(now())
+}
+
+model Classroom {
+  id           Int         @id @default(autoincrement())
+  departmentId Int?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  building     String
+  room         String
+  info         String
+  capacity     Int
+  sortOrder    Int         @default(0)
+  createdAt    DateTime    @default(now())
+}
+
+/// Yönetici tarafından güncellenen kampüs bilgilendirme maddeleri (öğrenci uygulamasında listelenir).
+model CampusGuide {
+  id        Int      @id @default(autoincrement())
+  title     String
+  content   String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// Yemekhane günlük menüsü (tarih bazlı tek kayıt); yönetici panelinden girilir.
+model CampusDailyMenu {
+  id        Int      @id @default(autoincrement())
+  menuDate  DateTime @unique
+  content   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

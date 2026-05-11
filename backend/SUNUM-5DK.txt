@@ -1,0 +1,62 @@
+YARIN SUNUM — PROJE ARTIK SQLITE (POSTGRES GEREKMEZ)
+============================================================
+backend/.env içinde DATABASE_URL="file:./dev.db" olmalı (repo böyle ayarlı).
+Terminal (backend klasörü): npm run db:generate && npm run db:push && npm run db:seed && npm start
+
+--- Aşağıdakiler sadece bulut Postgres isteyenler için (isteğe bağlı) ---
+YARIN SUNUM — POSTGRES YOK / psql NOT RECOGNIZED (5–10 dk)
+============================================================
+
+"psql is not recognized" = PostgreSQL komut satırı aracı PATH'te yok veya kurulum eksik.
+Sunum için en hızlısı: bilgisayara yerel Postgres uğraşmadan BULUT veritabanı (ücretsiz).
+
+ADIM 1 — Neon (veya Supabase) aç
+--------------------------------
+1) Tarayıcı: https://neon.tech  → Sign up (Google ile de olur).
+2) "Create a project" → bölge seç (Europe yakın olsun).
+3) Dashboard'da "Connection string" / "Connect" → URI seç.
+4) Kopyala. Şuna benzer olur:
+   postgresql://neondb_owner:XXXX@ep-xxxx.eu-central-1.aws.neon.tech/neondb?sslmode=require
+
+ADIM 2 — backend\.env dosyası
+-----------------------------
+DATABASE_URL satırını SİL, yerine Neon'dan kopyaladığın TEK satırı yapıştır (tırnak içinde):
+
+DATABASE_URL="postgresql://....neon.tech/neondb?sslmode=require"
+
+JWT_SECRET ve PORT satırların kalsın (PORT mobil .env ile aynı, örn. 3001).
+
+ADIM 3 — Terminal (backend klasöründe)
+--------------------------------------
+cd C:\Users\seyma\Downloads\campus-app2-main\campus-app2-main\backend
+
+npm run db:generate
+npm run db:push
+npm run db:seed
+npm start
+
+Hata yoksa tarayıcıda test: http://localhost:3001/  (veya PORT neyse)
+→ {"message":"Smart Campus API is running."} benzeri görmelisin.
+
+ADIM 4 — Telefon / Expo
+-----------------------
+mobile\.env içinde EXPO_PUBLIC_API_URL = bilgisayarının Wi-Fi IP'si + aynı port
+Örnek: http://192.168.1.38:3001
+
+Metro'yu durdur-aç (npm start).
+
+GİRİŞ (seed sonrası)
+-------------------
+student@smartcampus.local  /  Student123!
+veya  HKU-000001  /  Student123!
+
+------------------------------------------------------------
+İSTERSEN: PostgreSQL zaten kuruluysa sadece PATH ekle
+------------------------------------------------------------
+psql genelde şurada olur (sürüm numarası 16 veya 17 olabilir):
+C:\Program Files\PostgreSQL\17\bin
+
+Windows arama → "environment variables" → Path → Edit → New → yukarıdaki \bin yolunu ekle
+Yeni terminal aç → psql --version
+
+Servis çalışmıyorsa: Win+R → services.msc → "postgresql" ara → Start

@@ -1,0 +1,20 @@
+# Smart Campus — yerel PostgreSQL (.env.example ile aynı kullanıcı/şifre/veritabanı)
+# Kullanım: bu klasörde  docker compose up -d
+# Durdurma: docker compose down   (veriyi silmeden)
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: campus-app-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: campus_app
+    volumes:
+      - campus_pg_data:/var/lib/postgresql/data
+
+volumes:
+  campus_pg_data:
