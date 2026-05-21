@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   FlatList,
   KeyboardAvoidingView,
@@ -45,10 +46,12 @@ export default function FeedbackScreen({ navigation }) {
   const checkScale = useRef(new Animated.Value(0.75)).current;
 
   const [myId, setMyId] = useState(null);
+  const [myRole, setMyRole] = useState(null);
   const [recipients, setRecipients] = useState([]);
   const [recipientSearch, setRecipientSearch] = useState("");
   const [recipientLoading, setRecipientLoading] = useState(false);
   const [selectedRecipientId, setSelectedRecipientId] = useState(null);
+  const [selectedRecipientTarget, setSelectedRecipientTarget] = useState(null);
   const [selectedRecipientLabel, setSelectedRecipientLabel] = useState("");
   const [manualRecipientLogin, setManualRecipientLogin] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -85,10 +88,7 @@ export default function FeedbackScreen({ navigation }) {
     try {
       const me = await getAuthMe();
       setMyId(me?.id ?? null);
-      if (me?.advisor?.id) {
-        setSelectedRecipientId(me.advisor.id);
-        setSelectedRecipientLabel(`${me.advisor.name} (${roleLabel(me.advisor.role)})`);
-      }
+      setMyRole(me?.role ?? null);
     } catch {
       setMyId(null);
     }
@@ -130,22 +130,34 @@ export default function FeedbackScreen({ navigation }) {
       showToast("Başlık ve mesaj yazın.", "error");
       return;
     }
-    const hasPickerTarget = Number.isInteger(Number(selectedRecipientId)) && Number(selectedRecipientId) > 0;
-    const hasManualTarget = Boolean(String(manualRecipientLogin || "").trim());
-    if (!hasPickerTarget && !hasManualTarget) {
-      showToast("Alıcı seçin veya kullanıcı adı/e-posta/öğrenci no yazın.", "error");
+    const hasBulkTarget = Boolean(selectedRecipientTarget);
+    const hasPickerTarget =
+      !hasBulkTarget &&
+      Number.isInteger(Number(selectedRecipientId)) &&
+      Number(selectedRecipientId) > 0;
+    const hasManualTarget =
+      !hasBulkTarget &&
+      myRole !== "STUDENT" &&
+      Boolean(String(manualRecipientLogin || "").trim());
+    if (!hasBulkTarget && !hasPickerTarget && !hasManualTarget) {
+      showToast("Alıcı seçin veya toplu gönderim seçeneğini kullanın.", "error");
       return;
     }
 
-    try {
+    const doSend = async () => {
       setLoading(true);
-      await postFeedback({
+      const result = await postFeedback({
         title: title.trim(),
         message: message.trim(),
+        recipientTarget: hasBulkTarget ? selectedRecipientTarget : undefined,
         recipientUserId: hasPickerTarget ? Number(selectedRecipientId) : undefined,
         recipientLogin: hasManualTarget ? String(manualRecipientLogin).trim() : undefined,
       });
-      showToast("Mesaj gönderildi.", "success");
+      const msg = result?.message || (hasBulkTarget ? "Toplu mesaj gönderildi." : "Mesaj gönderildi.");
+      showToast(msg, "success");
+      setSelectedRecipientTarget(null);
+      setSelectedRecipientId(null);
+      setSelectedRecipientLabel("");
       setTitle("");
       setMessage("");
       setManualRecipientLogin("");
@@ -153,6 +165,22 @@ export default function FeedbackScreen({ navigation }) {
       setShowSuccessModal(true);
       Animated.spring(checkScale, { toValue: 1, useNativeDriver: true }).start();
       setTimeout(() => setShowSuccessModal(false), 1800);
+    };
+
+    if (hasBulkTarget) {
+      Alert.alert(
+        "Toplu mesaj",
+        `“${selectedRecipientLabel}” seçildi. Aynı mesaj listedeki herkese ayrı ayrı gönderilir. Devam?`,
+        [
+          { text: "İptal", style: "cancel" },
+          { text: "Gönder", onPress: () => doSend().catch((e) => showToast(e?.response?.data?.message || e?.message || "Gönderilemedi.", "error")).finally(() => setLoading(false)) },
+        ]
+      );
+      return;
+    }
+
+    try {
+      await doSend();
     } catch (error) {
       showToast(
         error.response?.data?.message || error.message || "Gönderilemedi.",
@@ -179,9 +207,17 @@ export default function FeedbackScreen({ navigation }) {
   };
 
   const pickRecipient = (u) => {
-    setSelectedRecipientId(u.id);
-    setSelectedRecipientLabel(`${u.name} (${roleLabel(u.role)})`);
-    setManualRecipientLogin(u.email || u.studentNumber || "");
+    if (u.isBulk && u.bulkTarget) {
+      setSelectedRecipientId(null);
+      setSelectedRecipientTarget(u.bulkTarget);
+      setSelectedRecipientLabel(u.name);
+      setManualRecipientLogin("");
+    } else {
+      setSelectedRecipientTarget(null);
+      setSelectedRecipientId(u.id);
+      setSelectedRecipientLabel(`${u.name} (${roleLabel(u.role)})`);
+      setManualRecipientLogin(u.email || u.studentNumber || "");
+    }
     setPickerOpen(false);
   };
 
@@ -253,31 +289,44 @@ export default function FeedbackScreen({ navigation }) {
           </View>
         }
         ListHeaderComponent={
+          <>
           <View style={styles.card}>
-            <Pressable style={styles.backTop} onPress={() => navigation.goBack()}>
-              <Text style={styles.backText}>Geri</Text>
-            </Pressable>
-
             <Text style={styles.title}>Mesaj / geri bildirim</Text>
             <Text style={styles.subtitle}>
-              Alıcıyı seçersin: öğrenci öğretim üyesi veya yöneticiye; öğretim üyesi yönetici veya öğrenciye; yönetici
-              öğrenci veya öğretim üyesine. Aynı konuşmada &quot;Yanıtla&quot; ile karşılıklı devam eder.
+              {myRole === "STUDENT"
+                ? "Yalnızca ders programınızdaki öğretim üyelerine mesaj gönderebilirsiniz. Yöneticiye mesaj kapalıdır."
+                : myRole === "FACULTY"
+                  ? "Öğrencilerinize toplu veya tek tek yazabilir; yönetime de mesaj gönderebilirsiniz. “Tüm öğrencilerim” sınıflarınızdaki herkese gider."
+                  : "Öğrenci veya öğretim üyesine tek tek ya da “Tüm öğrenciler / Tüm akademisyenler” ile toplu mesaj gönderebilirsiniz."}
             </Text>
 
             <Text style={styles.fieldLabel}>Kime</Text>
             <Pressable style={styles.recipientPick} onPress={openPicker}>
-              <Text style={selectedRecipientId ? styles.recipientPickText : styles.recipientPickPlaceholder}>
-                {selectedRecipientId ? selectedRecipientLabel : "Alıcı seçmek için dokun…"}
+              <Text
+                style={
+                  selectedRecipientId || selectedRecipientTarget
+                    ? styles.recipientPickText
+                    : styles.recipientPickPlaceholder
+                }
+              >
+                {selectedRecipientId || selectedRecipientTarget
+                  ? selectedRecipientLabel
+                  : "Alıcı seçmek için dokun…"}
               </Text>
             </Pressable>
             <TextInput
               style={styles.input}
-              placeholder="veya e-posta / öğrenci no / tam isim yaz"
+              placeholder={
+                myRole === "STUDENT"
+                  ? "Manuel giriş kapalı — listeden seçin"
+                  : "veya e-posta / öğrenci no / tam isim yaz"
+              }
               placeholderTextColor={CAMPUS_COLORS.subtext}
               value={manualRecipientLogin}
               onChangeText={setManualRecipientLogin}
               autoCapitalize="none"
               autoCorrect={false}
+              editable={myRole !== "STUDENT"}
             />
 
             <TextInput
@@ -317,11 +366,8 @@ export default function FeedbackScreen({ navigation }) {
                 <Text style={styles.buttonText}>Gönder</Text>
               )}
             </Pressable>
-
-            <Pressable style={styles.cancelBtn} onPress={() => navigation.goBack()}>
-              <Text style={styles.cancelText}>İptal</Text>
-            </Pressable>
           </View>
+          </>
         }
       />
 
@@ -346,11 +392,15 @@ export default function FeedbackScreen({ navigation }) {
               style={{ maxHeight: 360 }}
               keyboardShouldPersistTaps="handled"
               renderItem={({ item }) => (
-                <Pressable style={styles.pickerRow} onPress={() => pickRecipient(item)}>
-                  <Text style={styles.pickerName}>{item.name}</Text>
+                <Pressable
+                  style={[styles.pickerRow, item.isBulk && styles.pickerRowBulk]}
+                  onPress={() => pickRecipient(item)}
+                >
+                  <Text style={[styles.pickerName, item.isBulk && styles.pickerNameBulk]}>{item.name}</Text>
                   <Text style={styles.pickerMeta}>
-                    {roleLabel(item.role)} · {item.email}
-                    {item.studentNumber ? ` · ${item.studentNumber}` : ""}
+                    {item.isBulk
+                      ? "Toplu gönderim — her alıcıya ayrı mesaj"
+                      : `${roleLabel(item.role)} · ${item.email || ""}${item.studentNumber ? ` · ${item.studentNumber}` : ""}`}
                   </Text>
                 </Pressable>
               )}
@@ -426,8 +476,6 @@ const styles = StyleSheet.create({
     borderColor: CAMPUS_COLORS.border,
     marginBottom: 16,
   },
-  backTop: { marginBottom: 8 },
-  backText: { color: CAMPUS_COLORS.primaryDark, fontSize: 14, fontWeight: "600" },
   title: { fontSize: 22, fontWeight: "800", color: CAMPUS_COLORS.text },
   subtitle: { marginTop: 8, marginBottom: 16, fontSize: 13, color: CAMPUS_COLORS.subtext, lineHeight: 19 },
   fieldLabel: { fontSize: 12, fontWeight: "700", color: CAMPUS_COLORS.subtext, marginBottom: 6 },
@@ -466,8 +514,6 @@ const styles = StyleSheet.create({
   buttonPressed: { opacity: 0.9 },
   buttonDisabled: { opacity: 0.55 },
   buttonText: { color: "#fff", fontSize: 16, fontWeight: "700" },
-  cancelBtn: { alignItems: "center", marginTop: 12 },
-  cancelText: { color: CAMPUS_COLORS.subtext, fontSize: 14 },
   emptyState: { paddingVertical: 20, paddingHorizontal: 8 },
   emptyText: { fontSize: 14, color: CAMPUS_COLORS.subtext, textAlign: "center", lineHeight: 20 },
   feedbackItem: {
@@ -542,7 +588,9 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   pickerRow: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: CAMPUS_COLORS.border },
+  pickerRowBulk: { backgroundColor: CAMPUS_COLORS.primarySoft },
   pickerName: { fontSize: 16, fontWeight: "700", color: CAMPUS_COLORS.text },
+  pickerNameBulk: { color: CAMPUS_COLORS.primaryDark },
   pickerMeta: { fontSize: 12, color: CAMPUS_COLORS.subtext, marginTop: 4 },
   pickerEmpty: { textAlign: "center", color: CAMPUS_COLORS.subtext, paddingVertical: 20 },
   pickerClose: { marginTop: 12, alignItems: "center", paddingVertical: 12 },

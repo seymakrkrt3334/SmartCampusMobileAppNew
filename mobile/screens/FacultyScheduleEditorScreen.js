@@ -15,14 +15,21 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import CampusCard from "../components/CampusCard";
 import CAMPUS_COLORS from "../constants/campusColors";
 import {
+  cancelScheduleEntry,
   createAcademicScheduleEntry,
   deleteAcademicScheduleEntry,
   getAcademicFaculties,
   getAcademicScheduleEntries,
   getAuthMe,
 } from "../services/campusApi";
+import { validateScheduleForm } from "../utils/scheduleValidation";
 
 const DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+
+function todayWeekdayIndex() {
+  const js = new Date().getDay();
+  return js === 0 ? 7 : js;
+}
 
 function sortEntries(rows) {
   return [...(rows || [])].sort(
@@ -46,6 +53,8 @@ export default function FacultyScheduleEditorScreen() {
   const [saving, setSaving] = React.useState(false);
   const [canEditSchedule, setCanEditSchedule] = React.useState(false);
   const [canDeleteSchedule, setCanDeleteSchedule] = React.useState(false);
+  const [myRole, setMyRole] = React.useState(null);
+  const todayIdx = todayWeekdayIndex();
 
   const [form, setForm] = React.useState({
     dayOfWeek: "Pazartesi",
@@ -71,11 +80,11 @@ export default function FacultyScheduleEditorScreen() {
       loadTree();
       getAuthMe()
         .then((u) => {
-          // Ders programını yalnızca yönetici düzenleyebilir.
-          // Akademisyen ve diğerleri sadece okuma modunda görüntüler.
           const isAdmin = u?.role === "ADMIN";
-          setCanEditSchedule(isAdmin);
-          setCanDeleteSchedule(isAdmin);
+          const isFaculty = u?.role === "FACULTY";
+          setMyRole(u?.role ?? null);
+          setCanEditSchedule(isAdmin || isFaculty);
+          setCanDeleteSchedule(isAdmin || isFaculty);
         })
         .catch(() => {
           setCanEditSchedule(false);
@@ -127,8 +136,9 @@ export default function FacultyScheduleEditorScreen() {
       Alert.alert("Seçim", "Önce fakülte, bölüm ve sınıf seçin.");
       return;
     }
-    if (!form.timeSlot.trim() || !form.courseName.trim()) {
-      Alert.alert("Eksik", "Saat ve ders adı zorunlu.");
+    const formCheck = validateScheduleForm(form);
+    if (!formCheck.ok) {
+      Alert.alert("Geçersiz ders satırı", formCheck.message);
       return;
     }
     setSaving(true);
@@ -159,6 +169,29 @@ export default function FacultyScheduleEditorScreen() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleCancelClass = (row) => {
+    Alert.alert(
+      "Dersi iptal et",
+      `${row.courseName} (${row.timeSlot}) bugün iptal edilsin mi? Derslik boşalır ve sınıfa bildirim gider.`,
+      [
+        { text: "Vazgeç", style: "cancel" },
+        {
+          text: "Dersi İptal Et",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await cancelScheduleEntry(row.id);
+              Alert.alert("Tamam", "Ders iptal edildi.");
+              await reloadEntries();
+            } catch (e) {
+              Alert.alert("Hata", e.response?.data?.message || "İptal edilemedi.");
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleDelete = (id) => {
@@ -193,23 +226,7 @@ export default function FacultyScheduleEditorScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={[styles.content, { paddingBottom: scrollBottomPad }]}>
-      {canEditSchedule ? (
-        <Text style={styles.bannerOk}>
-          Yönetici: ders ekleyebilir, güncelleyebilir ve silebilirsiniz.
-        </Text>
-      ) : (
-        <Text style={styles.bannerRo}>
-          Bu ekran salt-okunur. Ders programı ekleme, güncelleme ve silme işlemleri yalnızca yönetici tarafından yapılır.
-          Akademisyen olarak kendi haftalık programınızı &quot;Ders programım&quot; ekranından görüntüleyebilirsiniz.
-        </Text>
-      )}
-      <Text style={styles.lead}>
-        Tüm fakülteler ve bölümler listelenir; her sınıfın ders programı ayrı kayıttır. Sadece yönetici ekleyebilir,
-        güncelleyebilir ve silebilir. Akademisyen ve öğrenci yalnızca atandıkları sınıfa veya kendi adlarına ait
-        haftalık programı görüntüler.
-      </Text>
-
-      <Text style={styles.section}>1. Fakülte</Text>
+      <Text style={styles.section}>Fakülte</Text>
       <View style={styles.chips}>
         {faculties.map((f) => (
           <Pressable
@@ -228,7 +245,7 @@ export default function FacultyScheduleEditorScreen() {
 
       {selectedFaculty ? (
         <>
-          <Text style={styles.section}>2. Bölüm</Text>
+          <Text style={styles.section}>Bölüm</Text>
           <View style={styles.chips}>
             {(selectedFaculty.departments || []).map((d) => (
               <Pressable
@@ -248,7 +265,7 @@ export default function FacultyScheduleEditorScreen() {
 
       {selectedDept ? (
         <>
-          <Text style={styles.section}>3. Sınıf</Text>
+          <Text style={styles.section}>Sınıf</Text>
           <View style={styles.chips}>
             {(selectedDept.programClasses || []).map((pc) => (
               <Pressable
@@ -304,6 +321,17 @@ export default function FacultyScheduleEditorScreen() {
             </Text>
             <Text style={styles.info}>{row.classroom}</Text>
             <Text style={styles.info}>{row.instructor}</Text>
+            {row.cancelledAt ? (
+              <Text style={styles.cancelledTag}>Bu ders iptal edildi</Text>
+            ) : null}
+            {myRole === "FACULTY" &&
+            row.weekdayIndex === todayIdx &&
+            !row.cancelledAt ? (
+              <Pressable style={styles.cancelBtn} onPress={() => handleCancelClass(row)}>
+                <MaterialCommunityIcons name="calendar-remove" size={18} color="#b91c1c" />
+                <Text style={styles.cancelBtnText}>Dersi İptal Et</Text>
+              </Pressable>
+            ) : null}
           </CampusCard>
         ))
       )}
@@ -351,7 +379,7 @@ export default function FacultyScheduleEditorScreen() {
         <Text style={styles.label}>Saat</Text>
         <TextInput
           style={styles.input}
-          placeholder="09:00 - 09:50"
+          placeholder="09:00 - 09:50 (08:00–22:00)"
           placeholderTextColor={CAMPUS_COLORS.subtext}
           value={form.timeSlot}
           onChangeText={(t) => setForm((p) => ({ ...p, timeSlot: t }))}
@@ -495,6 +523,21 @@ const styles = StyleSheet.create({
   },
   typeBtnOn: { borderColor: CAMPUS_COLORS.primaryDark, backgroundColor: CAMPUS_COLORS.softBlue },
   typeBtnText: { fontWeight: "700", color: CAMPUS_COLORS.text },
+  cancelledTag: { marginTop: 8, color: "#b91c1c", fontWeight: "700", fontSize: 13 },
+  cancelBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 10,
+    alignSelf: "flex-start",
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#fecaca",
+    backgroundColor: "#fef2f2",
+  },
+  cancelBtnText: { color: "#b91c1c", fontWeight: "800", fontSize: 13 },
   saveBtn: {
     marginTop: 16,
     backgroundColor: CAMPUS_COLORS.primary,

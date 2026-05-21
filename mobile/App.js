@@ -10,6 +10,8 @@ import { API_BASE_URL } from "./config/apiBaseUrl";
 import { getHomeRouteForRole } from "./navigation/roleHome";
 import { navigationRef } from "./navigation/rootNavigation";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { registerForPushNotificationsAsync } from "./utils/pushNotifications";
+import { useNotificationRouting } from "./hooks/useNotificationRouting";
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -28,6 +30,7 @@ export default function App() {
           const role = data?.user?.role || userRole;
           await SecureStore.setItemAsync("userRole", role);
           setInitialRouteName(getHomeRouteForRole(role));
+          registerForPushNotificationsAsync().catch(() => {});
         } catch {
           await SecureStore.deleteItemAsync("accessToken");
           await SecureStore.deleteItemAsync("userRole");
@@ -37,6 +40,8 @@ export default function App() {
     };
     bootstrap();
   }, []);
+
+  useNotificationRouting();
 
   if (loading) {
     return (

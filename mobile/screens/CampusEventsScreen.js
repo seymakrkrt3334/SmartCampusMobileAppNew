@@ -59,17 +59,17 @@ export default function CampusEventsScreen({ navigation }) {
   };
 
   const handleDelete = (id) => {
-    Alert.alert("Delete Event", "Are you sure?", [
-      { text: "Cancel", style: "cancel" },
+    Alert.alert("Etkinliği sil", "Emin misiniz?", [
+      { text: "İptal", style: "cancel" },
       {
-        text: "Delete",
+        text: "Sil",
         style: "destructive",
         onPress: async () => {
           try {
             await deleteCampusEvent(id);
             await loadEvents();
           } catch {
-            Alert.alert("Error", "Delete failed.");
+            Alert.alert("Hata", "Silinemedi.");
           }
         },
       },
@@ -92,12 +92,8 @@ export default function CampusEventsScreen({ navigation }) {
 
   return (
     <View style={styles.container}>
-      <View style={styles.headerWrap}>
-        <Text style={styles.headerTitle}>Kampüs Etkinlikleri</Text>
-        <Text style={styles.headerSub}>Admin ve öğretim üyelerinin paylaştıkları etkinlikler.</Text>
-      </View>
       {canEdit ? (
-        <Pressable style={styles.addButton} onPress={() => navigation.navigate("CampusAddEvent")}>
+        <Pressable style={styles.addButton} onPress={() => navigation.push("CampusAddEvent")}>
           <Text style={styles.addButtonText}>+ Etkinlik Ekle</Text>
         </Pressable>
       ) : null}

@@ -5,6 +5,12 @@ require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 const bcrypt = require("bcrypt");
 const { PrismaClient } = require("@prisma/client");
 const { ensureDepartmentClassrooms } = require("../utils/ensureDepartmentClassrooms");
+const { studentPassword, demoAdminPassword, demoStudentPassword, demoFacultyPassword, facultyPasswordFromEmail } = require("../utils/demoPasswords");
+const { ensureFacultyPoolsAndSchedules } = require("./seedFacultyMessaging");
+const { ensureDenseCampusClassrooms } = require("./seedDenseClassrooms");
+const { ensureDemoNotifications } = require("./seedDemoNotifications");
+const { ensureEveryFacultyWeeklySchedule } = require("./seedFacultyPersonalSchedules");
+const { ensureFacultyUniqueNames } = require("../utils/ensureFacultyUniqueNames");
 
 const prisma = new PrismaClient();
 
@@ -43,7 +49,7 @@ const HKU_FACULTIES = [
   {
     name: "Havacılık ve Uzay Bilimleri Fakültesi",
     sortOrder: 30,
-    departments: ["Havacılık ve Uzay Mühendisliği", "Havacılık Yönetimi"],
+    departments: ["Havacılık ve Uzay Mühendisliği", "Havacılık Yönetimi", "Pilotaj"],
     years: 4,
   },
   {
@@ -68,11 +74,7 @@ const HKU_FACULTIES = [
   {
     name: "İletişim Fakültesi",
     sortOrder: 60,
-    departments: [
-      "Dijital Oyun Tasarımı",
-      "Görsel İletişim Tasarımı",
-      "Radyo, Televizyon ve Sinema",
-    ],
+    departments: ["Yeni Medya ve İletişim", "Halkla İlişkiler ve Tanıtım", "Görsel İletişim Tasarımı"],
     years: 4,
   },
   {
@@ -104,6 +106,8 @@ const HKU_FACULTIES = [
     name: "Meslek Yüksekokulu",
     sortOrder: 100,
     departments: [
+      "Bilgisayar Programcılığı",
+      "Adalet",
       "Anestezi",
       "Diyaliz",
       "İlk ve Acil Yardım",
@@ -171,8 +175,32 @@ function yazilimYear2WeekEntries(programClassId) {
     row("Cuma", 5, 1, T, "09:00 - 09:50", "YZM 302", "Yazılım Proje Yönetimi", "Mühendislik B-201", "Prof. Dr. H. Öztürk"),
     row("Cuma", 5, 2, T, "10:00 - 10:50", "YD 201", "Mesleki İngilizce", "YDYO D-12", "Öğr. Gör. S. Arslan"),
     row("Cuma", 5, 3, T, "11:00 - 11:50", "YZM 320", "Staj Semineri I", "Mühendislik B-105", "Dr. C. Şahin"),
-    row("Cuma", 5, 4, T, "13:00 - 14:50", "SEC 001", "Üniversite Seçmeli", "Kütüphane Seminer", "Dr. Genel"),
+    row("Cuma", 5, 4, T, "13:00 - 13:50", "SEC 001", "Üniversite Seçmeli", "Kampüs Ortak K-08", "Dr. Z. Polat"),
+    row("Cuma", 5, 5, T, "14:00 - 14:50", "YZM 325", "Yapay Zeka Giriş", "Kampüs Ortak K-12", "Dr. M. Kaya"),
+    row("Cuma", 5, 6, L, "15:00 - 16:50", "YZM 210L2", "Veri Yapıları LAB II", "Kampüs Ortak K-14", "Arş. Gör. B. Koç"),
+
+    row("Cumartesi", 6, 1, T, "10:00 - 10:50", "YZM 399", "Proje sunumu (isteğe bağlı)", "Kampüs Ortak K-20", "Prof. Dr. H. Öztürk"),
   ];
+}
+
+const SEED_INSTRUCTORS = [
+  "Dr. A. Yılmaz",
+  "Dr. M. Kaya",
+  "Dr. E. Demir",
+  "Dr. C. Şahin",
+  "Prof. Dr. H. Öztürk",
+  "Öğr. Gör. S. Arslan",
+  "Arş. Gör. B. Koç",
+  "Dr. Z. Polat",
+];
+
+function campusKRoom(programClassId, sortOrder) {
+  const idx = (Math.imul(Number(programClassId) || 1, 11) + Number(sortOrder) * 3) % 35;
+  return `Kampüs Ortak K-${String(idx + 1).padStart(2, "0")}`;
+}
+
+function pickInstructor(programClassId, sortOrder) {
+  return SEED_INSTRUCTORS[(Number(programClassId) + Number(sortOrder)) % SEED_INSTRUCTORS.length];
 }
 
 /** Tüm bölüm/sınıflar için şablon haftalık program (Yazılım Müh. 2. sınıf ayrıca detaylı doldurulur). */
@@ -180,6 +208,7 @@ function genericWeekEntries(programClassId, deptName, classYear) {
   const T = "THEORY";
   const L = "LAB";
   const short = String(deptName || "Bölüm").slice(0, 42);
+  const codeBase = `B${programClassId}Y${classYear}`;
   const row = (
     dayOfWeek,
     weekdayIndex,
@@ -200,31 +229,43 @@ function genericWeekEntries(programClassId, deptName, classYear) {
     courseCode,
     courseName,
     classroom,
-    instructor: instructor || "Akademik personel",
+    instructor,
   });
 
+  const ins = (so) => pickInstructor(programClassId, so);
+  const room = (so) => campusKRoom(programClassId, so);
+
   return [
-    row("Pazartesi", 1, 1, T, "09:00 - 09:50", null, `${short} — Mesleki temel I`, "Derslik A-101", null),
-    row("Pazartesi", 1, 2, T, "10:00 - 10:50", null, `${short} — Mesleki temel II`, "Derslik A-101", null),
-    row("Pazartesi", 1, 3, T, "11:00 - 11:50", null, "Üniversite seçmeli / genel kültür", "Amfi-2", null),
-    row("Pazartesi", 1, 4, T, "13:00 - 13:50", null, "Yabancı dil / iletişim", "YDYO-01", null),
+    row("Pazartesi", 1, 1, T, "09:00 - 09:50", `${codeBase}01`, `${short} — Mesleki temel I`, room(1), ins(1)),
+    row("Pazartesi", 1, 2, T, "10:00 - 10:50", `${codeBase}02`, `${short} — Mesleki temel II`, room(2), ins(2)),
+    row("Pazartesi", 1, 3, T, "11:00 - 11:50", `${codeBase}03`, "Üniversite seçmeli / genel kültür", room(3), ins(3)),
+    row("Pazartesi", 1, 4, T, "13:00 - 13:50", `${codeBase}04`, "Yabancı dil / iletişim", room(4), ins(4)),
+    row("Pazartesi", 1, 5, T, "14:00 - 14:50", `${codeBase}05`, `${short} — ödev saati`, room(5), ins(5)),
+    row("Pazartesi", 1, 6, L, "15:00 - 16:50", `${codeBase}06`, "Uygulama atölyesi I", room(6), ins(6)),
 
-    row("Salı", 2, 1, T, "09:00 - 09:50", null, `${short} — Uygulama I`, "Derslik B-102", null),
-    row("Salı", 2, 2, T, "10:00 - 10:50", null, `${short} — Uygulama II`, "Derslik B-102", null),
-    row("Salı", 2, 3, T, "11:00 - 11:50", null, "Alan seçmeli", "Derslik B-105", null),
-    row("Salı", 2, 4, L, "13:00 - 15:50", null, "Laboratuvar / atölye uygulaması", "LAB-1", null),
+    row("Salı", 2, 1, T, "09:00 - 09:50", `${codeBase}07`, `${short} — Uygulama I`, room(7), ins(7)),
+    row("Salı", 2, 2, T, "10:00 - 10:50", `${codeBase}08`, `${short} — Uygulama II`, room(8), ins(8)),
+    row("Salı", 2, 3, T, "11:00 - 11:50", `${codeBase}09`, "Alan seçmeli", room(9), ins(9)),
+    row("Salı", 2, 4, T, "13:00 - 13:50", `${codeBase}10`, "Mesleki İngilizce", room(10), ins(10)),
+    row("Salı", 2, 5, L, "14:00 - 16:50", `${codeBase}11`, "Laboratuvar / atölye uygulaması", room(11), ins(11)),
 
-    row("Çarşamba", 3, 1, T, "09:00 - 09:50", null, `${short} — Anlatım dersi`, "Derslik C-201", null),
-    row("Çarşamba", 3, 2, T, "10:00 - 10:50", null, "Staj / proje hazırlık", "Bölüm ofisi", null),
-    row("Çarşamba", 3, 3, T, "11:00 - 11:50", null, "Mesleki etik ve toplum", "Amfi-1", null),
+    row("Çarşamba", 3, 1, T, "09:00 - 09:50", `${codeBase}12`, `${short} — Anlatım dersi`, room(12), ins(12)),
+    row("Çarşamba", 3, 2, T, "10:00 - 10:50", `${codeBase}13`, "Staj / proje hazırlık", room(13), ins(13)),
+    row("Çarşamba", 3, 3, T, "11:00 - 11:50", `${codeBase}14`, "Mesleki etik ve toplum", room(14), ins(14)),
+    row("Çarşamba", 3, 4, T, "13:00 - 13:50", `${codeBase}15`, `${short} — vaka çalışması`, room(15), ins(15)),
+    row("Çarşamba", 3, 5, T, "14:00 - 15:40", `${codeBase}16`, "Araştırma yöntemleri", room(16), ins(16)),
 
-    row("Perşembe", 4, 1, T, "09:00 - 09:50", null, `${short} — ${classYear}. sınıf derinleştirme`, "Derslik A-101", null),
-    row("Perşembe", 4, 2, T, "10:00 - 10:50", null, "Seçmeli ders", "Derslik C-202", null),
-    row("Perşembe", 4, 3, T, "11:00 - 11:50", null, "Sosyal seçmeli", "Seminer salonu", null),
+    row("Perşembe", 4, 1, T, "09:00 - 09:50", `${codeBase}17`, `${short} — ${classYear}. sınıf derinleştirme`, room(17), ins(17)),
+    row("Perşembe", 4, 2, T, "10:00 - 10:50", `${codeBase}18`, "Seçmeli ders", room(18), ins(18)),
+    row("Perşembe", 4, 3, T, "11:00 - 11:50", `${codeBase}19`, "Sosyal seçmeli", room(19), ins(19)),
+    row("Perşembe", 4, 4, T, "13:00 - 13:50", `${codeBase}20`, "Sunum becerileri", room(20), ins(20)),
+    row("Perşembe", 4, 5, L, "14:00 - 16:50", `${codeBase}21`, "Laboratuvar II", room(21), ins(21)),
 
-    row("Cuma", 5, 1, T, "09:00 - 09:50", null, `${short} — özet / değerlendirme`, "Derslik A-101", null),
-    row("Cuma", 5, 2, T, "10:00 - 10:50", null, "Kütüphane araştırma saati", "Kütüphane", null),
-    row("Cuma", 5, 3, T, "11:00 - 11:50", null, "Kulüp / kariyer semineri (örnek)", "Konferans salonu", null),
+    row("Cuma", 5, 1, T, "09:00 - 09:50", `${codeBase}22`, `${short} — özet / değerlendirme`, room(22), ins(22)),
+    row("Cuma", 5, 2, T, "10:00 - 10:50", `${codeBase}23`, "Kütüphane araştırma saati", room(23), ins(23)),
+    row("Cuma", 5, 3, T, "11:00 - 11:50", `${codeBase}24`, "Kulüp / kariyer semineri", room(24), ins(24)),
+    row("Cuma", 5, 4, T, "13:00 - 13:50", `${codeBase}25`, `${short} — sınav hazırlık`, room(25), ins(25)),
+    row("Cuma", 5, 5, T, "14:00 - 14:50", `${codeBase}26`, "Mentorluk oturumu", room(26), ins(26)),
   ];
 }
 
@@ -256,51 +297,65 @@ async function ensureYazilim2FullWeekDemo(programClassId) {
     select: { courseCode: true },
   });
   const count = await prisma.courseScheduleEntry.count({ where: { programClassId } });
-  const needsRefresh = count < 18 || !sample || sample.courseCode == null;
+  const needsRefresh = count < 24 || !sample || sample.courseCode == null;
   if (!needsRefresh) return;
   await prisma.courseScheduleEntry.deleteMany({ where: { programClassId } });
   await prisma.courseScheduleEntry.createMany({ data: yazilimYear2WeekEntries(programClassId) });
   console.log("Seed: Yazılım Müh. 2. sınıf örnek haftalık program güncellendi.");
 }
 
+const TARGET_STUDENT_COUNT = 1001;
+
 function bulkStudentPassword(i) {
-  return `Stu${String(i).padStart(4, "0")}!HKU`;
+  return studentPassword(i);
 }
 
-/** 1000 demo öğrenci: e-posta + benzersiz şifre + studentNumber; sınıflar tüm programlara dağıtılır. */
-async function ensureThousandBulkStudentsDistributed() {
-  const existing = await prisma.user.count({
-    where: { email: { endsWith: "@bulk.hku.local" } },
-  });
-  if (existing >= 1000) {
-    // Eski kurulumlarda tüm öğrencilere aynı şifre atanmış olabilir.
-    // Bu adım her öğrenciye benzersiz şifre uygular.
-    const students = await prisma.user.findMany({
-      where: { email: { endsWith: "@bulk.hku.local" } },
-      select: { id: true, email: true },
-      orderBy: { id: "asc" },
-      take: 1000,
-    });
-    const rounds = 8;
-    for (const s of students) {
-      const m = String(s.email).match(/^ogr(\d{4})@bulk\.hku\.local$/i);
-      if (!m) continue;
-      const i = Number(m[1]);
-      const pass = bulkStudentPassword(i);
-      const hash = await bcrypt.hash(pass, rounds);
-      await prisma.user.update({
-        where: { id: s.id },
-        data: { password: hash },
-      });
-    }
-    console.log(
-      `Seed: Toplu demo öğrenciler için benzersiz şifreler güncellendi (${students.length}). Örnek: ogr0001@bulk.hku.local / ${bulkStudentPassword(
-        1
-      )}`
-    );
-    return;
-  }
+const TR_STU_FIRST = [
+  "Ahmet", "Ayşe", "Mehmet", "Zeynep", "Ali", "Elif", "Mustafa", "Fatma", "Emre", "Selin",
+  "Burak", "Deniz", "Cem", "Gizem", "Hakan", "İpek", "Kaan", "Lale", "Murat", "Nihan",
+  "Onur", "Pelin", "Rıza", "Seda", "Tolga", "Umut", "Vildan", "Yasin", "Zehra", "Alp",
+  "Berna", "Cihan", "Derya", "Efe", "Fulya", "Gökhan", "Hülya", "İlker", "Jale", "Koray",
+];
+const TR_STU_LAST = [
+  "Yılmaz", "Kaya", "Demir", "Çelik", "Şahin", "Yıldız", "Aydın", "Öztürk", "Arslan", "Doğan",
+  "Kılıç", "Aslan", "Çetin", "Kara", "Koç", "Kurt", "Özdemir", "Aksoy", "Polat", "Erdoğan",
+  "Güneş", "Bulut", "Tekin", "Acar", "Vural", "Turan", "Soylu", "Mutlu", "Nalbant", "Orhan",
+];
+const INTL_STU_FIRST = [
+  "James", "Emily", "Michael", "Sarah", "David", "Lisa", "Robert", "Anna", "Thomas", "Maria",
+  "John", "Laura", "Daniel", "Sophie", "William", "Olivia", "Henry", "Emma", "Noah", "Charlotte",
+];
+const INTL_STU_LAST = [
+  "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis", "Wilson", "Moore",
+  "Taylor", "Anderson", "Thomas", "Jackson", "White", "Harris", "Martin", "Thompson", "Young", "King",
+];
 
+function buildUniqueStudentNames(count) {
+  const seen = new Set();
+  const out = [];
+  let salt = 0;
+  while (out.length < count) {
+    const idx = out.length;
+    const useIntl = idx % 5 === 0;
+    const first = useIntl
+      ? INTL_STU_FIRST[(idx * 3 + salt) % INTL_STU_FIRST.length]
+      : TR_STU_FIRST[(idx * 7 + salt) % TR_STU_FIRST.length];
+    const last = useIntl
+      ? INTL_STU_LAST[(idx * 11 + salt) % INTL_STU_LAST.length]
+      : TR_STU_LAST[(idx * 13 + salt) % TR_STU_LAST.length];
+    const candidate = `${first} ${last}`;
+    if (seen.has(candidate)) {
+      salt += 1;
+      continue;
+    }
+    seen.add(candidate);
+    out.push(candidate);
+  }
+  return out;
+}
+
+/** Tam 1001 öğrenci — program sınıflarına dengeli dağıtım (MYO yalnızca 1–2. sınıf). */
+async function ensureThousandBulkStudentsDistributed() {
   const classes = await prisma.programClass.findMany({
     select: { id: true },
     orderBy: { id: "asc" },
@@ -310,31 +365,66 @@ async function ensureThousandBulkStudentsDistributed() {
     return;
   }
 
-  const rounds = 8;
-  const chunkSize = 250;
-  const startFrom = existing + 1;
-  for (let start = startFrom; start <= 1000; start += chunkSize) {
-    const slice = [];
-    const end = Math.min(start + chunkSize - 1, 1000);
-    for (let i = start; i <= end; i += 1) {
-      const pc = classes[(i - 1) % classes.length];
-      const pass = bulkStudentPassword(i);
-      const hash = await bcrypt.hash(pass, rounds);
-      slice.push({
-        name: `Demo Öğrenci ${i}`,
-        email: `ogr${String(i).padStart(4, "0")}@bulk.hku.local`,
-        studentNumber: `HKU-${String(i).padStart(6, "0")}`,
-        password: hash,
-        role: "STUDENT",
-        programClassId: pc.id,
+  const targetTotal = TARGET_STUDENT_COUNT;
+  const names = buildUniqueStudentNames(targetTotal);
+  const rounds = 4;
+
+  const bulkStudents = await prisma.user.findMany({
+    where: { email: { endsWith: "@bulk.hku.local" } },
+    select: { id: true, email: true },
+    orderBy: { id: "asc" },
+  });
+
+  for (let i = 1; i <= targetTotal; i += 1) {
+    const classIndex = (i - 1) % classes.length;
+    const pc = classes[classIndex];
+    const email = `ogr${String(i).padStart(4, "0")}@bulk.hku.local`;
+    const pass = bulkStudentPassword(i);
+    const hash = await bcrypt.hash(pass, rounds);
+    const existing = bulkStudents.find((s) => s.email === email);
+    if (existing) {
+      await prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          name: names[i - 1],
+          programClassId: pc.id,
+          password: hash,
+          studentNumber: `HKU-${String(i).padStart(6, "0")}`,
+          role: "STUDENT",
+        },
+      });
+    } else {
+      await prisma.user.create({
+        data: {
+          name: names[i - 1],
+          email,
+          studentNumber: `HKU-${String(i).padStart(6, "0")}`,
+          password: hash,
+          role: "STUDENT",
+          programClassId: pc.id,
+        },
       });
     }
-    await prisma.user.createMany({ data: slice });
   }
+
+  const extra = await prisma.user.findMany({
+    where: {
+      email: { endsWith: "@bulk.hku.local" },
+      NOT: {
+        email: {
+          in: Array.from({ length: targetTotal }, (_, k) => `ogr${String(k + 1).padStart(4, "0")}@bulk.hku.local`),
+        },
+      },
+    },
+    select: { id: true },
+  });
+  if (extra.length) {
+    await prisma.user.deleteMany({ where: { id: { in: extra.map((x) => x.id) } } });
+    console.log(`Seed: ${extra.length} fazla bulk öğrenci kaydı silindi (hedef ${targetTotal}).`);
+  }
+
   console.log(
-    `Seed OK: toplu demo öğrenciler User tablosunda (${classes.length} programa dağıtıldı). Giriş örnek: ogr0001@bulk.hku.local veya HKU-000001, şifre ${bulkStudentPassword(
-      1
-    )}`
+    `Seed OK: ${targetTotal} öğrenci (${classes.length} sınıfa dengeli). Örnek: ogr0001@bulk.hku.local / ${bulkStudentPassword(1)}`
   );
 }
 
@@ -443,6 +533,19 @@ async function ensureClassroomsLinkedToDepartments() {
   }
 }
 
+async function migrateLegacyAnnouncementsSchoolWide() {
+  const legacy = await prisma.announcement.findMany({
+    where: { audiences: { none: {} } },
+    select: { id: true },
+  });
+  if (!legacy.length) return;
+  await prisma.announcement.updateMany({
+    where: { id: { in: legacy.map((x) => x.id) } },
+    data: { audienceScope: "SCHOOL" },
+  });
+  console.log(`Seed: ${legacy.length} eski duyuru okul geneli (SCHOOL) olarak işaretlendi.`);
+}
+
 async function ensureDemoAnnouncementsAndEvents(adminUserId) {
   const annCount = await prisma.announcement.count();
   if (annCount < 6) {
@@ -452,6 +555,7 @@ async function ensureDemoAnnouncementsAndEvents(adminUserId) {
         title: "Bahar Şenliği Haftası Başladı",
         content: "Kampüs meydanındaki etkinlik alanında kulüp stantları ve atölyeler hafta boyunca açık.",
         category: "Kampüs",
+        audienceScope: "SCHOOL",
         date: new Date(now - 2 * 24 * 60 * 60 * 1000),
         authorId: adminUserId,
       },
@@ -459,6 +563,7 @@ async function ensureDemoAnnouncementsAndEvents(adminUserId) {
         title: "Kütüphane Çalışma Saatleri Güncellendi",
         content: "Final haftası boyunca kütüphane 08:00 - 23:00 saatleri arasında hizmet verecek.",
         category: "Akademik",
+        audienceScope: "SCHOOL",
         date: new Date(now - 24 * 60 * 60 * 1000),
         authorId: adminUserId,
       },
@@ -466,6 +571,7 @@ async function ensureDemoAnnouncementsAndEvents(adminUserId) {
         title: "Wi-Fi Altyapı İyileştirmesi",
         content: "Mühendislik ve İİBF binalarında kablosuz ağ kapasitesi artırıldı; bağlantı kesintileri azaldı.",
         category: "BT",
+        audienceScope: "SCHOOL",
         date: new Date(now - 6 * 60 * 60 * 1000),
         authorId: adminUserId,
       },
@@ -473,6 +579,7 @@ async function ensureDemoAnnouncementsAndEvents(adminUserId) {
         title: "Yemekhane Menü Sistemi Aktif",
         content: "Günlük menüler artık uygulamadaki Yemek sekmesinden takip edilebilir.",
         category: "Duyuru",
+        audienceScope: "SCHOOL",
         date: new Date(now - 2 * 60 * 60 * 1000),
         authorId: adminUserId,
       },
@@ -522,37 +629,12 @@ async function ensureDemoAnnouncementsAndEvents(adminUserId) {
   }
 }
 
-async function ensureFacultyInstructorSamples() {
-  const demoFacultyNames = [
-    "Demo Faculty",
-    "Dr. Merve Yıldız",
-    "Dr. Emre Aksoy",
-    "Dr. Selin Çetin",
-  ];
-  const targetRows = await prisma.courseScheduleEntry.findMany({
-    where: {
-      OR: [{ instructor: "Akademik personel" }, { instructor: "-" }],
-    },
-    orderBy: [{ programClassId: "asc" }, { weekdayIndex: "asc" }, { sortOrder: "asc" }, { id: "asc" }],
-    take: 40,
-    select: { id: true },
-  });
-  if (!targetRows.length) return;
-  for (let i = 0; i < targetRows.length; i += 1) {
-    const r = targetRows[i];
-    await prisma.courseScheduleEntry.update({
-      where: { id: r.id },
-      data: { instructor: demoFacultyNames[i % demoFacultyNames.length] },
-    });
-  }
-}
-
 async function main() {
   assertPrismaClientSynced();
 
-  const adminHash = await bcrypt.hash("Admin123!", 10);
-  const facultyHash = await bcrypt.hash("Faculty123!", 10);
-  const studentHash = await bcrypt.hash("Student123!", 10);
+  const adminHash = await bcrypt.hash(demoAdminPassword(), 10);
+  const facultyHash = await bcrypt.hash(demoFacultyPassword(), 10);
+  const studentHash = await bcrypt.hash(demoStudentPassword(), 10);
 
   await prisma.user.upsert({
     where: { email: "admin@smartcampus.local" },
@@ -590,17 +672,19 @@ async function main() {
     { name: "Dr. Selin Çetin", email: "faculty4@smartcampus.local" },
   ];
   for (const f of extraFaculty) {
+    const pass = facultyPasswordFromEmail(f.email);
+    const hash = await bcrypt.hash(pass, 10);
     await prisma.user.upsert({
       where: { email: f.email },
       update: {
-        password: facultyHash,
+        password: hash,
         role: "FACULTY",
         name: f.name,
       },
       create: {
         name: f.name,
         email: f.email,
-        password: facultyHash,
+        password: hash,
         role: "FACULTY",
       },
     });
@@ -629,13 +713,13 @@ async function main() {
     update: {
       password: studentHash,
       role: "STUDENT",
-      name: "Demo Öğrenci",
+      name: "Emre Kaya",
       studentNumber: "HKU-DEMO-1",
       programClassId: yazilimPc?.id ?? null,
       advisorUserId: demoFaculty?.id ?? null,
     },
     create: {
-      name: "Demo Öğrenci",
+      name: "Emre Kaya",
       email: "student@smartcampus.local",
       password: studentHash,
       role: "STUDENT",
@@ -647,19 +731,23 @@ async function main() {
 
   await ensureAllProgramClassesSchedulePlaceholders();
   await ensureYazilim2FullWeekDemo(yazilimPc?.id ?? null);
-  await ensureFacultyInstructorSamples();
   await ensureThousandBulkStudentsDistributed();
+  await ensureFacultyPoolsAndSchedules(prisma);
+  await ensureFacultyUniqueNames(prisma);
+  await ensureDenseCampusClassrooms(prisma);
+  await ensureEveryFacultyWeeklySchedule(prisma);
+  await ensureDemoNotifications(prisma);
   const admin = await prisma.user.findUnique({ where: { email: "admin@smartcampus.local" }, select: { id: true } });
   if (admin?.id) {
     await ensureDemoAnnouncementsAndEvents(admin.id);
+    await migrateLegacyAnnouncementsSchoolWide();
   }
 
-  console.log("Seed OK: admin@smartcampus.local / Admin123!");
-  console.log("Seed OK: faculty@smartcampus.local / Faculty123!");
-  console.log("Seed OK: faculty2@smartcampus.local / Faculty123!");
-  console.log("Seed OK: faculty3@smartcampus.local / Faculty123!");
-  console.log("Seed OK: faculty4@smartcampus.local / Faculty123!");
-  console.log("Seed OK: student@smartcampus.local / Student123! (Yazılım Mühendisliği 2. sınıf)");
+  console.log(`Seed OK: admin@smartcampus.local / ${demoAdminPassword()}`);
+  console.log(`Seed OK: faculty@smartcampus.local / ${demoFacultyPassword()}`);
+  console.log("Seed OK: fpool-*@fac.hku.local — her e-posta için benzersiz şifre (export-accounts CSV)");
+  console.log(`Seed OK: student@smartcampus.local / ${demoStudentPassword()} (Yazılım Müh. 2. sınıf)`);
+  console.log(`Seed OK: ogr0001@bulk.hku.local / ${studentPassword(1)}`);
   console.log(
     "Seed OK: Tüm fakülte/bölüm/sınıflar için CourseScheduleEntry örnekleri; yönetici ve akademisyen API ile günceller."
   );

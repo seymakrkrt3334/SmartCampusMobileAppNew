@@ -1,5 +1,7 @@
 # SmartCampusMobileApp
 
+**Hizli baslangic (Turkce):** [KURULUM.md](KURULUM.md) · **Demo hesaplar:** [DEMO-HESAPLAR.md](DEMO-HESAPLAR.md)
+
 Smart Campus uygulamasi uc parcadan olusur:
 
 - `mobile`: Expo React Native mobil uygulama
@@ -10,24 +12,16 @@ Smart Campus uygulamasi uc parcadan olusur:
 
 - Node.js 18+
 - npm
-- PostgreSQL (localhost:5432)
+- Varsayilan veritabani: **SQLite** (`backend/prisma/dev.db`) — PostgreSQL zorunlu degil
 
-## 2) PostgreSQL
+## 2) Backend kurulum
 
-PostgreSQL kurulduktan sonra bir veritabani olusturun:
-
-- DB adi: `campus_app`
-- user: `postgres`
-- sifre: kurulumda belirledigin sifre
-
-## 3) Backend kurulum
-
-`backend/.env` dosyasi:
+`backend/.env` (ornek: `backend/.env.example`):
 
 ```env
-DATABASE_URL="postgresql://postgres:SIFREN@localhost:5432/campus_app?schema=public"
+DATABASE_URL="file:./dev.db"
 JWT_SECRET="dev_jwt_secret_change_me"
-PORT=3000
+PORT=3001
 ```
 
 Komutlar:
@@ -35,12 +29,11 @@ Komutlar:
 ```bash
 cd backend
 npm install
-npx prisma generate
-npx prisma migrate dev --name add_campus_module_models
-node index.js
+npm run setup
+npm start
 ```
 
-Backend ayaga kalkinca: `http://localhost:3000/`
+Backend ayaga kalkinca: `http://localhost:3001/`
 
 ## 4) Mobile kurulum
 
@@ -54,10 +47,10 @@ Mobil uygulama backend adresini `mobile/.env` icinden okur:
 4. `mobile` klasorunde `.env` dosyasi olustur (ornek icin `mobile/.env.example` dosyasina bak):
 
 ```env
-EXPO_PUBLIC_API_URL=http://192.168.1.24:3000
+EXPO_PUBLIC_API_URL=http://192.168.1.24:3001
 ```
 
-5. Backend `node index.js` calisirken (port 3000), Metro’yu durdurup tekrar baslat: `Ctrl+C`, sonra `npm start`.
+5. Backend `npm start` calisirken (port 3001), Metro’yu durdurup tekrar baslat: `Ctrl+C`, sonra `npm start -c`.
 
 > `localhost` sadece emülator/web icin mantiklidir; fiziksel telefonda bilgisayarin LAN IP’si sarttir.
 

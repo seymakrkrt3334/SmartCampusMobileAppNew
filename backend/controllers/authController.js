@@ -1,6 +1,12 @@
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const { PrismaClient } = require("@prisma/client");
+const {
+  validateEmail,
+  validatePassword,
+  validateName,
+  validateLoginIdentifier,
+} = require("../utils/validators");
 
 const prisma = new PrismaClient();
 
@@ -123,10 +129,17 @@ const registerStudent = async (req, res) => {
   try {
     const { name, email, password, programClassId } = req.body;
 
-    if (!name || !email || !password) {
-      return res.status(400).json({
-        message: "Ad, e-posta ve şifre zorunludur.",
-      });
+    const nameCheck = validateName(name);
+    if (!nameCheck.ok) {
+      return res.status(400).json({ message: nameCheck.message });
+    }
+    const emailCheck = validateEmail(email);
+    if (!emailCheck.ok) {
+      return res.status(400).json({ message: emailCheck.message });
+    }
+    const passwordCheck = validatePassword(password);
+    if (!passwordCheck.ok) {
+      return res.status(400).json({ message: passwordCheck.message });
     }
 
     const pcId = Number(programClassId);
@@ -156,7 +169,7 @@ const registerStudent = async (req, res) => {
       return res.status(404).json({ message: "Seçilen sınıf bulunamadı." });
     }
 
-    const normalizedEmail = String(email).trim().toLowerCase();
+    const normalizedEmail = emailCheck.value;
 
     const existingUser = await prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -168,11 +181,11 @@ const registerStudent = async (req, res) => {
       });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(passwordCheck.value, 10);
 
     const user = await prisma.user.create({
       data: {
-        name: String(name).trim(),
+        name: nameCheck.value,
         email: normalizedEmail,
         password: hashedPassword,
         role: "STUDENT",
@@ -215,25 +228,26 @@ const registerStudent = async (req, res) => {
 
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, staffMode } = req.body;
 
-    if (!email || !password) {
-      return res.status(400).json({
-        message: "E-posta veya öğrenci numarası ve şifre zorunludur.",
-      });
+    const idCheck = validateLoginIdentifier(email, { staffMode: Boolean(staffMode) });
+    if (!idCheck.ok) {
+      return res.status(400).json({ message: idCheck.message });
     }
 
-    const loginId = String(email).trim();
-    const plainPassword = String(password).replace(/^\uFEFF/, "").trim();
+    const passwordCheck = validatePassword(password);
+    if (!passwordCheck.ok) {
+      return res.status(400).json({ message: passwordCheck.message });
+    }
+
+    const loginField = idCheck.loginField;
+    const plainPassword = passwordCheck.value;
 
     let user = null;
-    if (loginId.includes("@")) {
-      user = await getUserByEmailForAuth(loginId.toLowerCase());
+    if (idCheck.kind === "email") {
+      user = await getUserByEmailForAuth(loginField);
     } else {
-      user = await getUserByStudentNumberForAuth(loginId);
-      if (!user) {
-        user = await getUserByEmailForAuth(loginId.toLowerCase());
-      }
+      user = await getUserByStudentNumberForAuth(loginField);
     }
 
     if (!user) {
@@ -307,7 +321,7 @@ const login = async (req, res) => {
     if (/Can't reach database|P1001|ECONNREFUSED|connect ECONNREFUSED/i.test(raw)) {
       message = "Veritabanına bağlanılamıyor.";
       detail =
-        "PostgreSQL çalışmıyor olabilir. backend/.env içindeki DATABASE_URL’i kontrol edin. Docker ile: backend klasöründe npm run db:docker sonra npm run db:push";
+        "backend/.env içinde DATABASE_URL=file:./dev.db olmalı. Ardından: npm run setup && npm run db:seed";
     }
     return res.status(500).json({
       message,
@@ -361,11 +375,20 @@ const patchMyProfile = async (req, res) => {
     let next = null;
     if (avatarUrl !== null && String(avatarUrl).trim() !== "") {
       const v = String(avatarUrl).trim();
-      if (v.length > 2048) {
-        return res.status(400).json({ message: "Avatar adresi çok uzun." });
+      const isDataImage = /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(v);
+      const isHttps = /^https:\/\//i.test(v);
+      const isHttpDev = /^http:\/\//i.test(v);
+      const isUploadPath = /^\/uploads\//i.test(v);
+      if (!isDataImage && !isHttps && !isHttpDev && !isUploadPath) {
+        return res.status(400).json({
+          message: "Geçersiz avatar: https adresi veya uygulamadan yüklenen fotoğraf kullanın.",
+        });
       }
-      if (!/^https:\/\//i.test(v)) {
-        return res.status(400).json({ message: "Avatar yalnızca https:// ile başlayan bir adres olabilir." });
+      const maxLen = isDataImage ? 500000 : 2048;
+      if (v.length > maxLen) {
+        return res.status(400).json({
+          message: isDataImage ? "Fotoğraf çok büyük. Daha küçük bir görsel seçin." : "Avatar adresi çok uzun.",
+        });
       }
       next = v;
     }
@@ -383,10 +406,75 @@ const patchMyProfile = async (req, res) => {
   }
 };
 
+function publicBaseUrl(req) {
+  const fromEnv = process.env.PUBLIC_API_URL || process.env.API_PUBLIC_URL;
+  if (fromEnv) return String(fromEnv).replace(/\/$/, "");
+  const host = req.get("host");
+  return `${req.protocol}://${host}`;
+}
+
+/** Multipart: alan adı `avatar` — dosya uploads/avatars/ altına yazılır. */
+const uploadMyAvatarFile = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ message: "Dosya gerekli (alan adı: avatar)." });
+    }
+    const base = publicBaseUrl(req);
+    const avatarUrl = `${base}/uploads/avatars/${req.file.filename}`;
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: { avatarUrl },
+    });
+    const user = await getUserProfileById(req.user.id);
+    return res.status(200).json({
+      message: "Profil fotoğrafı yüklendi.",
+      user,
+      avatarUrl,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Profil fotoğrafı yüklenemedi.",
+      error: error.message,
+    });
+  }
+};
+
+const registerPushToken = async (req, res) => {
+  try {
+    const { token, platform } = req.body;
+    const pushToken = String(token || "").trim();
+    if (!pushToken.startsWith("ExponentPushToken[") && !pushToken.startsWith("ExpoPushToken[")) {
+      return res.status(400).json({ message: "Geçersiz Expo push token." });
+    }
+
+    await prisma.pushDeviceToken.upsert({
+      where: { token: pushToken },
+      create: {
+        userId: req.user.id,
+        token: pushToken,
+        platform: platform ? String(platform).slice(0, 20) : null,
+      },
+      update: {
+        userId: req.user.id,
+        platform: platform ? String(platform).slice(0, 20) : null,
+      },
+    });
+
+    return res.status(200).json({ message: "Push token kaydedildi." });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Push token kaydedilemedi.",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   getRegisterCatalog,
   registerStudent,
   login,
   me,
   patchMyProfile,
+  uploadMyAvatarFile,
+  registerPushToken,
 };

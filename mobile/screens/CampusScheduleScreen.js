@@ -15,15 +15,8 @@ import { getAuthMe, getCampusSchedule } from "../services/campusApi";
 import {
   WEEK_ORDER,
   getTodayTrDay,
-  nowLineOffset,
   parseSlotRange,
-  slotToLayout,
 } from "../utils/scheduleDayUtils";
-
-const GRID_HEIGHT = 520;
-const DAY_START_H = 8;
-const DAY_END_H = 20;
-const HOUR_ROWS = Array.from({ length: DAY_END_H - DAY_START_H }, (_, i) => DAY_START_H + i);
 
 function programSubtitle(user) {
   const pc = user?.programClass;
@@ -36,12 +29,16 @@ function programSubtitle(user) {
 }
 
 function sortDayItems(items) {
-  return [...(items || [])].sort(
-    (a, b) =>
+  return [...(items || [])].sort((a, b) => {
+    const sa = parseSlotRange(a.time);
+    const sb = parseSlotRange(b.time);
+    if (sa && sb) return sa.start - sb.start;
+    return (
       (a.weekdayIndex ?? 99) - (b.weekdayIndex ?? 99) ||
       (a.sortOrder ?? 0) - (b.sortOrder ?? 0) ||
       a.id - b.id
-  );
+    );
+  });
 }
 
 function stripDaysFromSchedule(schedule) {
@@ -50,13 +47,61 @@ function stripDaysFromSchedule(schedule) {
   return ordered.length ? ordered : WEEK_ORDER.slice(0, 5);
 }
 
+function lessonTypeLabel(item) {
+  if (item.isMakeup) return "Ek ders";
+  if (item.isLab) return "Lab";
+  return null;
+}
+
+function isLessonNow(item, isToday) {
+  if (!isToday) return false;
+  const slot = parseSlotRange(item.time);
+  if (!slot) return false;
+  const now = new Date();
+  const m = now.getHours() * 60 + now.getMinutes();
+  return m >= slot.start && m < slot.end;
+}
+
+function DayLessonRow({ item, showInstructor, isNow }) {
+  const typeLabel = lessonTypeLabel(item);
+  return (
+    <View style={[styles.lessonRow, isNow && styles.lessonRowNow]}>
+      <Text style={styles.lessonTime}>{item.time || "—"}</Text>
+      <View style={styles.lessonBody}>
+        <View style={styles.lessonTitleRow}>
+          {item.courseCode ? (
+            <Text style={styles.lessonCode}>{item.courseCode}</Text>
+          ) : null}
+          {typeLabel ? <Text style={styles.lessonType}>{typeLabel}</Text> : null}
+          {isNow ? <Text style={styles.lessonNowBadge}>Şimdi</Text> : null}
+        </View>
+        <Text style={styles.lessonCourse}>{item.course}</Text>
+        {item.programClassLabel ? (
+          <Text style={styles.lessonMeta}>
+            {item.facultyName ? `${item.facultyName} · ` : ""}
+            {item.programClassLabel}
+          </Text>
+        ) : null}
+        {item.classroom ? (
+          <Text style={styles.lessonMeta}>Derslik: {item.classroom}</Text>
+        ) : null}
+        {showInstructor && item.instructor ? (
+          <Text style={styles.lessonMeta}>Hoca: {item.instructor}</Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 export default function CampusScheduleScreen() {
   const insets = useSafeAreaInsets();
   const scrollBottomPad = Math.max(insets.bottom, 12) + 28;
   const [loading, setLoading] = React.useState(false);
   const [schedule, setSchedule] = React.useState([]);
   const [needsProgramAssignment, setNeedsProgramAssignment] = React.useState(false);
+  const [holiday, setHoliday] = React.useState(null);
   const [profileLine, setProfileLine] = React.useState(null);
+  const [viewerRole, setViewerRole] = React.useState(null);
   const [selectedDay, setSelectedDay] = React.useState(getTodayTrDay);
   const [tick, setTick] = React.useState(0);
 
@@ -75,7 +120,16 @@ export default function CampusScheduleScreen() {
           const list = data.schedule || [];
           setSchedule(list);
           setNeedsProgramAssignment(Boolean(data.needsProgramAssignment));
-          setProfileLine(programSubtitle(user));
+          setHoliday(data.isOfficialHoliday ? data.holiday : null);
+          setViewerRole(user?.role || null);
+          const fp = data.facultyProfile;
+          if (user?.role === "FACULTY" && fp?.facultyName) {
+            setProfileLine(
+              [fp.facultyName, fp.departmentName, "Verdiğiniz dersler"].filter(Boolean).join(" · ")
+            );
+          } else {
+            setProfileLine(programSubtitle(user));
+          }
           const strip = stripDaysFromSchedule(list);
           const today = getTodayTrDay();
           setSelectedDay((prev) => {
@@ -93,14 +147,15 @@ export default function CampusScheduleScreen() {
     }, [])
   );
 
+  void tick;
+
   const stripDays = React.useMemo(() => stripDaysFromSchedule(schedule), [schedule]);
   const dayItems = React.useMemo(
     () => sortDayItems((schedule || []).filter((x) => x.day === selectedDay)),
     [schedule, selectedDay]
   );
-
-  const nowY = selectedDay === todayName ? nowLineOffset(GRID_HEIGHT) : null;
-  void tick;
+  const showInstructor = viewerRole !== "FACULTY";
+  const isSelectedToday = selectedDay === todayName;
 
   const monthLine = React.useMemo(
     () =>
@@ -126,6 +181,13 @@ export default function CampusScheduleScreen() {
     <View style={styles.headerBlock}>
       <Text style={styles.monthRow}>{monthLine}</Text>
       <Text style={styles.headerTitle}>Haftalık ders programı</Text>
+      {holiday ? (
+        <View style={styles.holidayBox}>
+          <Text style={styles.holidayText}>
+            {holiday.message || `Bugün resmi bayramdır (${holiday.title}). Ders yapılmaz.`}
+          </Text>
+        </View>
+      ) : null}
       {profileLine ? <Text style={styles.headerSub}>{profileLine}</Text> : needsProgramAssignment ? (
         <Text style={styles.headerSub}>Sınıf bilgisi atanmadı.</Text>
       ) : null}
@@ -141,10 +203,18 @@ export default function CampusScheduleScreen() {
           contentContainerStyle={[styles.content, { paddingBottom: scrollBottomPad }]}
         >
           {listHeader}
-          {needsProgramAssignment ? (
+          {holiday ? (
+            <Text style={styles.hint}>
+              {holiday.message || `Bugün resmi bayramdır (${holiday.title}). Ders yapılmaz.`}
+            </Text>
+          ) : needsProgramAssignment ? (
             <Text style={styles.hint}>
               Henüz sınıf / bölüm atamanız yapılmadı. Yönetim sizi fakülte–bölüm–sınıfınıza bağladığında programınız
               burada görünecek.
+            </Text>
+          ) : viewerRole === "FACULTY" ? (
+            <Text style={styles.hint}>
+              Size atanmış ders bulunamadı. Backend’de: npm run seed-faculty-schedules
             </Text>
           ) : (
             <Text style={styles.hint}>Bu sınıf için henüz ders satırı eklenmemiş.</Text>
@@ -154,8 +224,6 @@ export default function CampusScheduleScreen() {
     );
   }
 
-  const hasGridSlots = dayItems.some((it) => parseSlotRange(it.time));
-
   return (
     <View style={styles.screenRoot}>
       <CampusDecorBackground />
@@ -163,116 +231,43 @@ export default function CampusScheduleScreen() {
         style={styles.container}
         contentContainerStyle={[styles.content, { paddingBottom: scrollBottomPad }]}
       >
-      {listHeader}
+        {listHeader}
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.dayStripScroll}>
-        <View style={styles.dayStrip}>
-          {stripDays.map((d) => {
-            const active = d === selectedDay;
-            const isToday = d === todayName;
-            return (
-              <Pressable
-                key={d}
-                onPress={() => setSelectedDay(d)}
-                style={[styles.dayPill, active && styles.dayPillActive]}
-              >
-                {isToday ? <View style={styles.todayDot} /> : null}
-                <Text style={[styles.dayPillText, active && styles.dayPillTextActive]}>{d.slice(0, 3)}</Text>
-                <Text style={[styles.dayPillSub, active && styles.dayPillSubActive]}>{d}</Text>
-              </Pressable>
-            );
-          })}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.dayStripScroll}>
+          <View style={styles.dayStrip}>
+            {stripDays.map((d) => {
+              const active = d === selectedDay;
+              const isToday = d === todayName;
+              return (
+                <Pressable
+                  key={d}
+                  onPress={() => setSelectedDay(d)}
+                  style={[styles.dayPill, active && styles.dayPillActive]}
+                >
+                  {isToday ? <View style={styles.todayDot} /> : null}
+                  <Text style={[styles.dayPillText, active && styles.dayPillTextActive]}>{d.slice(0, 3)}</Text>
+                  <Text style={[styles.dayPillSub, active && styles.dayPillSubActive]}>{d}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </ScrollView>
+
+        <View style={styles.agendaCard}>
+          {dayItems.length === 0 ? (
+            <Text style={styles.emptyDay}>Bu gün için ders yok.</Text>
+          ) : (
+            dayItems.map((item, index) => (
+              <DayLessonRow
+                key={item.id}
+                item={item}
+                showInstructor={showInstructor}
+                isNow={isLessonNow(item, isSelectedToday)}
+              />
+            ))
+          )}
         </View>
       </ScrollView>
-
-      {hasGridSlots ? (
-        <View style={styles.gridWrap}>
-          <View style={styles.timeCol}>
-            {HOUR_ROWS.map((h) => (
-              <View key={h} style={[styles.timeCell, { height: GRID_HEIGHT / HOUR_ROWS.length }]}>
-                <Text style={styles.timeLabel}>
-                  {String(h).padStart(2, "0")}:00
-                </Text>
-              </View>
-            ))}
-          </View>
-          <View style={styles.gridMain}>
-            <View style={[styles.gridCanvas, { height: GRID_HEIGHT }]}>
-              {HOUR_ROWS.map((h) => (
-                <View
-                  key={h}
-                  style={[
-                    styles.gridHourLine,
-                    { top: ((h - DAY_START_H) / (DAY_END_H - DAY_START_H)) * GRID_HEIGHT },
-                  ]}
-                />
-              ))}
-              {dayItems.map((item) => {
-                const layout = slotToLayout(item.time, GRID_HEIGHT);
-                if (!layout) return null;
-                const lab = Boolean(item.isLab);
-                const blockH = Math.max(layout.height, 88);
-                return (
-                  <View
-                    key={item.id}
-                    style={[
-                      styles.lessonBlock,
-                      {
-                        top: layout.top,
-                        height: blockH,
-                        backgroundColor: lab ? CAMPUS_COLORS.scheduleBlockLab : CAMPUS_COLORS.scheduleBlock,
-                      },
-                    ]}
-                  >
-                    {item.courseCode ? (
-                      <Text style={styles.lessonCode} numberOfLines={1}>
-                        {item.courseCode}
-                        {lab ? " · LAB" : ""}
-                      </Text>
-                    ) : lab ? (
-                      <Text style={styles.lessonCode} numberOfLines={1}>
-                        LAB
-                      </Text>
-                    ) : null}
-                    <Text style={styles.lessonTitle} numberOfLines={4}>
-                      {item.course}
-                    </Text>
-                    <Text style={styles.lessonTime} numberOfLines={1}>
-                      {item.time}
-                    </Text>
-                    <Text style={styles.lessonRoom} numberOfLines={2}>
-                      {item.classroom}
-                    </Text>
-                    <Text style={styles.lessonInstr} numberOfLines={2}>
-                      {item.instructor}
-                    </Text>
-                  </View>
-                );
-              })}
-              {nowY != null ? (
-                <View style={[styles.nowLine, { top: nowY }]}>
-                  <View style={styles.nowLineKnob} />
-                </View>
-              ) : null}
-            </View>
-          </View>
-        </View>
-      ) : (
-        <View style={styles.fallback}>
-          <Text style={styles.fallbackTitle}>Bu gün için saat bilgisi yok</Text>
-          {dayItems.map((item) => (
-            <View key={item.id} style={styles.fallbackRow}>
-              <Text style={styles.fallbackCode}>{item.courseCode || "—"}</Text>
-              <Text style={styles.fallbackCourse}>{item.course}</Text>
-              <Text style={styles.fallbackMeta}>{item.time}</Text>
-              <Text style={styles.fallbackMeta}>{item.classroom}</Text>
-              <Text style={styles.fallbackMeta}>{item.instructor}</Text>
-            </View>
-          ))}
-        </View>
-      )}
-
-    </ScrollView>
     </View>
   );
 }
@@ -286,6 +281,15 @@ const styles = StyleSheet.create({
   monthRow: { color: CAMPUS_COLORS.subtext, fontSize: 13, fontWeight: "600", marginBottom: 4 },
   headerTitle: { color: CAMPUS_COLORS.text, fontSize: 22, fontWeight: "800" },
   headerSub: { color: CAMPUS_COLORS.subtext, marginTop: 6, fontSize: 14, lineHeight: 20 },
+  holidayBox: {
+    marginTop: 10,
+    backgroundColor: "#fffbeb",
+    borderWidth: 1,
+    borderColor: "#fcd34d",
+    borderRadius: 12,
+    padding: 12,
+  },
+  holidayText: { color: "#92400e", fontWeight: "700", fontSize: 14, lineHeight: 20 },
   hint: { color: CAMPUS_COLORS.subtext, fontSize: 14, lineHeight: 20, paddingHorizontal: 2 },
   dayStripScroll: { marginBottom: 14, marginHorizontal: -4 },
   dayStrip: { flexDirection: "row", gap: 10, paddingVertical: 4 },
@@ -314,68 +318,72 @@ const styles = StyleSheet.create({
   dayPillTextActive: { color: CAMPUS_COLORS.primary },
   dayPillSub: { color: CAMPUS_COLORS.subtext, fontSize: 11, marginTop: 2 },
   dayPillSubActive: { color: CAMPUS_COLORS.text },
-  gridWrap: { flexDirection: "row", marginTop: 4 },
-  timeCol: { width: 52, paddingRight: 4 },
-  timeCell: { justifyContent: "flex-start" },
-  timeLabel: { color: CAMPUS_COLORS.subtext, fontSize: 11, fontWeight: "600", marginTop: -6 },
-  gridMain: { flex: 1 },
-  gridCanvas: {
-    position: "relative",
+  agendaCard: {
     borderRadius: 16,
-    backgroundColor: CAMPUS_COLORS.card,
+    backgroundColor: CAMPUS_COLORS.primarySoft,
     borderWidth: 1,
     borderColor: CAMPUS_COLORS.border,
     overflow: "hidden",
   },
-  gridHourLine: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    height: 1,
-    backgroundColor: CAMPUS_COLORS.border,
-    opacity: 0.55,
+  emptyDay: {
+    padding: 20,
+    textAlign: "center",
+    color: CAMPUS_COLORS.subtext,
+    fontSize: 14,
   },
-  lessonBlock: {
-    position: "absolute",
-    left: 6,
-    right: 6,
-    borderRadius: 12,
-    padding: 8,
-    justifyContent: "flex-start",
+  lessonRow: {
+    flexDirection: "row",
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: CAMPUS_COLORS.primarySoft,
   },
-  lessonCode: { color: "#fff", fontWeight: "900", fontSize: 12, letterSpacing: 0.3 },
-  lessonTitle: { color: "#fff", fontWeight: "700", fontSize: 11, marginTop: 4, lineHeight: 14 },
-  lessonTime: { color: "rgba(255,255,255,0.92)", fontSize: 10, marginTop: 4, fontWeight: "700" },
-  lessonRoom: { color: "rgba(255,255,255,0.85)", fontSize: 10, marginTop: 3, lineHeight: 13 },
-  lessonInstr: { color: "rgba(255,255,255,0.78)", fontSize: 9, marginTop: 2, lineHeight: 12 },
-  nowLine: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    height: 2,
-    backgroundColor: CAMPUS_COLORS.nowLine,
-    zIndex: 20,
-    marginTop: -1,
+  lessonRowNow: {
+    borderLeftWidth: 4,
+    borderLeftColor: CAMPUS_COLORS.nowLine,
+    paddingLeft: 12,
   },
-  nowLineKnob: {
-    position: "absolute",
-    left: 0,
-    top: -4,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: CAMPUS_COLORS.nowLine,
+  lessonTime: {
+    width: 92,
+    color: CAMPUS_COLORS.primaryDark,
+    fontSize: 12,
+    fontWeight: "800",
+    lineHeight: 18,
+    paddingRight: 8,
   },
-  fallback: {
-    backgroundColor: CAMPUS_COLORS.card,
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: CAMPUS_COLORS.border,
+  lessonBody: { flex: 1 },
+  lessonTitleRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 4,
   },
-  fallbackTitle: { color: CAMPUS_COLORS.text, fontWeight: "800", marginBottom: 12 },
-  fallbackRow: { marginBottom: 14, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: CAMPUS_COLORS.border },
-  fallbackCode: { color: CAMPUS_COLORS.primary, fontWeight: "900", fontSize: 13, marginBottom: 4 },
-  fallbackCourse: { color: CAMPUS_COLORS.text, fontWeight: "700" },
-  fallbackMeta: { color: CAMPUS_COLORS.subtext, marginTop: 4, fontSize: 13 },
+  lessonCode: {
+    color: CAMPUS_COLORS.primaryDark,
+    fontWeight: "900",
+    fontSize: 13,
+  },
+  lessonType: {
+    color: CAMPUS_COLORS.primary,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  lessonNowBadge: {
+    color: CAMPUS_COLORS.nowLine,
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  lessonCourse: {
+    color: CAMPUS_COLORS.text,
+    fontWeight: "700",
+    fontSize: 15,
+    lineHeight: 21,
+    marginBottom: 6,
+  },
+  lessonMeta: {
+    color: CAMPUS_COLORS.subtext,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 2,
+  },
 });

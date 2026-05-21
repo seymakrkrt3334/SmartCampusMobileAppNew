@@ -1,3 +1,11 @@
 node_modules/
 .env
+.env*.local
 .expo/
+backend/prisma/dev.db
+backend/prisma/dev.db-journal
+backend/demo-accounts.csv
+backend/faculty-accounts.csv
+backend/uploads/
+*.log
+.DS_Store

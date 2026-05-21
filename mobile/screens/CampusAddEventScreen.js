@@ -4,6 +4,7 @@ import * as SecureStore from "expo-secure-store";
 import CAMPUS_COLORS from "../constants/campusColors";
 import { canManageCampusContent } from "../constants/campusPermissions";
 import { createCampusEvent } from "../services/campusApi";
+import { safeGoBack } from "../navigation/stackHeaderOptions";
 
 export default function CampusAddEventScreen({ navigation }) {
   const [title, setTitle] = useState("");
@@ -16,7 +17,7 @@ export default function CampusAddEventScreen({ navigation }) {
     (async () => {
       const role = await SecureStore.getItemAsync("userRole");
       if (!cancelled && !canManageCampusContent(role)) {
-        navigation.goBack();
+        safeGoBack(navigation);
       }
     })();
     return () => {
@@ -26,15 +27,15 @@ export default function CampusAddEventScreen({ navigation }) {
 
   const handleSubmit = async () => {
     if (!title.trim() || !description.trim()) {
-      Alert.alert("Error", "Please fill all fields.");
+      Alert.alert("Eksik", "Başlık ve açıklama zorunludur.");
       return;
     }
     if (title.trim().length < 3) {
-      Alert.alert("Error", "Title must be at least 3 characters.");
+      Alert.alert("Eksik", "Başlık en az 3 karakter olmalı.");
       return;
     }
     if (description.trim().length < 5) {
-      Alert.alert("Error", "Description is too short.");
+      Alert.alert("Eksik", "Açıklama çok kısa.");
       return;
     }
     try {
@@ -45,19 +46,15 @@ export default function CampusAddEventScreen({ navigation }) {
         category: category.trim() || "General",
         date: new Date().toISOString(),
       });
-      Alert.alert("Success", "Event added successfully.");
-      navigation.goBack();
+      Alert.alert("Tamam", "Etkinlik yayınlandı.");
+      safeGoBack(navigation);
     } catch {
-      Alert.alert("Error", "Failed to add event.");
+      Alert.alert("Hata", "Etkinlik oluşturulamadı.");
     }
   };
 
   return (
     <View style={styles.container}>
-      <View style={styles.hero}>
-        <Text style={styles.title}>Etkinlik Ekle</Text>
-        <Text style={styles.sub}>Etkinlikler kampüs akışında listelenir.</Text>
-      </View>
       <TextInput
         style={styles.input}
         placeholder="Başlık"
@@ -92,9 +89,6 @@ export default function CampusAddEventScreen({ navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: CAMPUS_COLORS.background, padding: 16 },
-  hero: { marginBottom: 14 },
-  title: { color: CAMPUS_COLORS.text, fontSize: 24, fontWeight: "800" },
-  sub: { color: CAMPUS_COLORS.subtext, marginTop: 6 },
   input: {
     backgroundColor: CAMPUS_COLORS.card,
     borderWidth: 1,

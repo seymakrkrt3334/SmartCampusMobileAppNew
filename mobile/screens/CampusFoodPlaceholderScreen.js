@@ -50,7 +50,7 @@ export default function CampusFoodPlaceholderScreen() {
       const msg =
         e?.response?.data?.message ||
         (e?.code === "ECONNABORTED" ? "İstek zaman aşımına uğradı." : null) ||
-        (e?.message === "Network Error" ? "Sunucuya ulaşılamadı. EXPO_PUBLIC_API_URL ve ağı kontrol edin." : null) ||
+        (e?.message === "Network Error" ? "Sunucuya ulaşılamadı." : null) ||
         "Menü yüklenemedi.";
       setLoadError(msg);
     }
@@ -87,20 +87,7 @@ export default function CampusFoodPlaceholderScreen() {
       <View style={styles.card}>
         <MaterialCommunityIcons name="silverware-fork-knife" size={44} color={CAMPUS_COLORS.primary} />
         <Text style={styles.title}>Bugün yemekhane</Text>
-        {dateKey ? (
-          <Text style={styles.dateLine}>
-            {dateLabel ? (
-              <>
-                <Text style={styles.dateBold}>{dateLabel}</Text>
-                <Text style={styles.dateSub}> ({dateKey})</Text>
-              </>
-            ) : (
-              <>
-                Tarih (İstanbul): <Text style={styles.dateBold}>{dateKey}</Text>
-              </>
-            )}
-          </Text>
-        ) : null}
+        {dateLabel ? <Text style={styles.dateLine}>{dateLabel}</Text> : null}
         {loading ? (
           <ActivityIndicator color={CAMPUS_COLORS.primary} style={{ marginTop: 16 }} />
         ) : loadError ? (
@@ -113,16 +100,9 @@ export default function CampusFoodPlaceholderScreen() {
         ) : content ? (
           <Text style={styles.menu}>{content}</Text>
         ) : (
-          <Text style={styles.sub}>
-            Bu gün için menü henüz girilmedi. Yönetim panelinden günlük yemek alanından ekleyebilir veya geliştirme için
-            veritabanında bugünün tarihine (İstanbul) örnek kayıt oluşturmak üzere{" "}
-            <Text style={styles.mono}>npx prisma db seed</Text> çalıştırabilirsiniz.
-          </Text>
+          <Text style={styles.sub}>Bugün için menü henüz yayınlanmadı.</Text>
         )}
       </View>
-      <Text style={styles.note}>
-        Menü, İstanbul saatine göre seçilen takvim günüyle eşleşir; tüm giriş yapmış kullanıcılar aynı günkü metni görür.
-      </Text>
       </ScrollView>
     </View>
   );

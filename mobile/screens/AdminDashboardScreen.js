@@ -1,15 +1,36 @@
-import React, { useEffect, useRef } from "react";
-import { Alert, ImageBackground, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import AiChatFab from "../components/AiChatFab";
+import React, { useEffect, useState } from "react";
+import { ImageBackground, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as SecureStore from "expo-secure-store";
 import { useFocusEffect } from "@react-navigation/native";
+import RoleHomeBanner, {
+  ROLE_HOME_THEMES,
+  applyRoleHeaderOptions,
+} from "../components/RoleHomeBanner";
 import CAMPUS_COLORS from "../constants/campusColors";
 import CAMPUS_IMAGES from "../constants/campusImages";
-import { getUnreadFeedbackCount } from "../services/campusApi";
+import { getAuthMe } from "../services/campusApi";
 import { resetToLoginRoute } from "../navigation/rootNavigation";
 
+const ADMIN_THEME = ROLE_HOME_THEMES.ADMIN;
+
 const TILES = [
+  {
+    key: "dailyNotes",
+    title: "Günlük notlarım",
+    subtitle: "Görev + saat; zamanı gelince bildirim",
+    icon: "notebook-edit-outline",
+    route: "AdminDailyNotes",
+    color: CAMPUS_COLORS.accentBurgundy,
+  },
+  {
+    key: "plan",
+    title: "Telafi & Etkinlik",
+    subtitle: "Boş sınıf seç, duyuru yayınla",
+    icon: "calendar-plus",
+    route: "FacultyPlan",
+    color: CAMPUS_COLORS.accentBurgundy,
+  },
   {
     key: "campus",
     title: "Kampüs modülü",
@@ -37,7 +58,8 @@ const TILES = [
 ];
 
 export default function AdminDashboardScreen({ navigation }) {
-  const lastUnreadAlertRef = useRef(0);
+  const [userName, setUserName] = useState("");
+
   const handleLogout = async () => {
     await SecureStore.deleteItemAsync("accessToken");
     await SecureStore.deleteItemAsync("userRole");
@@ -45,11 +67,11 @@ export default function AdminDashboardScreen({ navigation }) {
   };
 
   useEffect(() => {
+    applyRoleHeaderOptions(navigation, ADMIN_THEME);
     navigation.setOptions({
-      title: "HKÜ Yönetim Paneli",
       headerRight: () => (
         <Pressable style={styles.headerBtn} onPress={handleLogout}>
-          <Text style={styles.headerBtnText}>Logout</Text>
+          <Text style={[styles.headerBtnText, { color: ADMIN_THEME.accentDark }]}>Çıkış</Text>
         </Pressable>
       ),
     });
@@ -57,27 +79,20 @@ export default function AdminDashboardScreen({ navigation }) {
 
   useFocusEffect(
     React.useCallback(() => {
-      getUnreadFeedbackCount()
-        .then((count) => {
-          if (count > 0 && count !== lastUnreadAlertRef.current) {
-            Alert.alert(
-              "Yeni mesaj bildirimi",
-              `Mesaj kutunuzda ${count} yeni mesaj var. Lütfen mesaj kutusunu kontrol edin.`
-            );
-            lastUnreadAlertRef.current = count;
-          }
-        })
-        .catch(() => {});
+      getAuthMe()
+        .then((u) => setUserName(u?.name || ""))
+        .catch(() => setUserName(""));
     }, [])
   );
 
   return (
-    <View style={{ flex: 1 }}>
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <ScrollView style={[styles.screen, { backgroundColor: ADMIN_THEME.screenBg }]} contentContainerStyle={styles.content}>
+      <RoleHomeBanner theme={ADMIN_THEME} userName={userName} />
       <ImageBackground source={{ uri: CAMPUS_IMAGES.adminHero }} style={styles.hero} imageStyle={styles.heroImg}>
-        <View style={styles.heroOverlay}>
-          <Text style={styles.headline}>Yönetim Merkezi</Text>
-          <Text style={styles.sub}>Sistem yönetimi, içerik onayı ve kampüs operasyonları.</Text>
+        <View style={[styles.heroOverlay, { backgroundColor: ADMIN_THEME.heroOverlay }]}>
+          <Text style={styles.headline}>{ADMIN_THEME.headline}</Text>
+          <Text style={styles.sub}>{ADMIN_THEME.subline}</Text>
+          <Text style={styles.heroUni}>Hasan Kalyoncu Üniversitesi · Yönetici</Text>
         </View>
       </ImageBackground>
 
@@ -101,13 +116,10 @@ export default function AdminDashboardScreen({ navigation }) {
               <MaterialCommunityIcons name={item.icon} size={32} color="#fff" />
             </View>
             <Text style={styles.tileTitle}>{item.title}</Text>
-            <Text style={styles.tileSub}>{item.subtitle}</Text>
           </Pressable>
         ))}
       </View>
     </ScrollView>
-    <AiChatFab />
-    </View>
   );
 }
 
@@ -130,12 +142,18 @@ const styles = StyleSheet.create({
   headline: { fontSize: 24, fontWeight: "800", color: "#fff" },
   sub: { marginTop: 6, color: "#DDE8FF", fontSize: 14, lineHeight: 20 },
   grid: { gap: 14 },
+  heroUni: {
+    marginTop: 10,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "rgba(255,255,255,0.88)",
+  },
   tile: {
     backgroundColor: CAMPUS_COLORS.card,
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    borderColor: CAMPUS_COLORS.border,
+    borderColor: "rgba(180, 83, 9, 0.22)",
     shadowColor: "#0f172a",
     shadowOpacity: 0.06,
     shadowRadius: 10,

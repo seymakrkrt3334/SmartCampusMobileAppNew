@@ -1,10 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
-  Image,
   ImageBackground,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,15 +14,22 @@ import { useFocusEffect } from "@react-navigation/native";
 import * as SecureStore from "expo-secure-store";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import CampusCard from "../components/CampusCard";
+import { LinearGradient } from "expo-linear-gradient";
 import CampusDecorBackground from "../components/CampusDecorBackground";
+import RoleHomeBanner, {
+  ROLE_HOME_THEMES,
+  applyRoleHeaderOptions,
+} from "../components/RoleHomeBanner";
+import StudentProfileCard from "../components/StudentProfileCard";
 import CAMPUS_COLORS from "../constants/campusColors";
 import {
   getAuthMe,
   getCampusAnnouncements,
   getCampusEvents,
   getCampusGuides,
+  getAdminDailyNotes,
   getCampusSchedule,
-  getUnreadFeedbackCount,
+  getUnreadNotificationCount,
 } from "../services/campusApi";
 import {
   goCampusAddAnnouncement,
@@ -34,38 +38,14 @@ import {
   goCampusClassrooms,
   goCampusEventDetail,
   goCampusEvents,
+  goAdminDailyNotes,
   goCampusSchedule,
   goFeedback,
+  goNotifications,
 } from "../navigation/navigationHelpers";
 import { navigateFromRoot, resetToLoginRoute } from "../navigation/rootNavigation";
 import CAMPUS_IMAGES from "../constants/campusImages";
 import { pickUpNextFromSchedule } from "../utils/scheduleDayUtils";
-
-/** İsteğe bağlı: `.env` içine `EXPO_PUBLIC_ADMIN_WEB=https://...` yazılırsa butonla açılır. */
-const ADMIN_WEB_URL =
-  typeof process.env.EXPO_PUBLIC_ADMIN_WEB === "string"
-    ? process.env.EXPO_PUBLIC_ADMIN_WEB.trim().replace(/\/$/, "")
-    : "";
-
-function initialsFromName(name) {
-  const parts = String(name || "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  return String(name || "?")
-    .slice(0, 2)
-    .toUpperCase();
-}
-
-function programLineFromUser(user) {
-  const pc = user?.programClass;
-  if (!pc?.department) return null;
-  const f = pc.department.faculty?.name;
-  const d = pc.department.name;
-  const y = pc.classYear;
-  return [f, d, `${y}. sınıf`].filter(Boolean).join(" · ");
-}
 
 function formatRelativeEvent(dateStr) {
   const t = new Date(dateStr).getTime();
@@ -86,22 +66,17 @@ export default function CampusHomeScreen({ navigation }) {
   const [loading, setLoading] = useState(false);
   const [viewerRole, setViewerRole] = useState(null);
   const [viewerUser, setViewerUser] = useState(null);
-  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [latestAnnouncements, setLatestAnnouncements] = useState([]);
   const [upcomingEvents, setUpcomingEvents] = useState([]);
   const [scheduleList, setScheduleList] = useState([]);
   const [scheduleNeedsAssignment, setScheduleNeedsAssignment] = useState(false);
   const [campusGuides, setCampusGuides] = useState([]);
   const [tick, setTick] = useState(0);
-  const lastUnreadAlertRef = useRef(0);
-
+  const [notifUnread, setNotifUnread] = useState(0);
+  const [adminNextNote, setAdminNextNote] = useState(null);
   const isAdmin = viewerRole === "ADMIN";
   const isFaculty = viewerRole === "FACULTY";
   const isStudentRole = viewerRole === "STUDENT";
-
-  useEffect(() => {
-    setAvatarLoadFailed(false);
-  }, [viewerUser?.avatarUrl, viewerUser?.id]);
 
   useEffect(() => {
     const id = setInterval(() => setTick((x) => x + 1), 30 * 1000);
@@ -113,15 +88,26 @@ export default function CampusHomeScreen({ navigation }) {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [announcements, events, schedulePayload, user, guides] = await Promise.all([
-        getCampusAnnouncements(),
-        getCampusEvents(),
-        getCampusSchedule(),
-        getAuthMe().catch(() => null),
-        getCampusGuides().catch(() => []),
-      ]);
-      setViewerRole(user?.role || null);
+      const user = await getAuthMe().catch(() => null);
+      const role = user?.role || null;
+      setViewerRole(role);
       setViewerUser(user);
+
+      const [announcements, events, schedulePayload, guides, unreadNotif, adminNotes] =
+        await Promise.all([
+          getCampusAnnouncements(),
+          getCampusEvents(),
+          role === "ADMIN" ? Promise.resolve({ schedule: [], needsProgramAssignment: false }) : getCampusSchedule(),
+          getCampusGuides().catch(() => []),
+          getUnreadNotificationCount().catch(() => 0),
+          role === "ADMIN"
+            ? getAdminDailyNotes().catch(() => ({ nextNote: null }))
+            : Promise.resolve({ nextNote: null }),
+        ]);
+
+      setNotifUnread(unreadNotif);
+      setAdminNextNote(adminNotes?.nextNote || null);
+
       const now = Date.now();
       const upcoming = events
         .filter((item) => {
@@ -143,17 +129,6 @@ export default function CampusHomeScreen({ navigation }) {
   useFocusEffect(
     useCallback(() => {
       loadData().catch(() => {});
-      getUnreadFeedbackCount()
-        .then((count) => {
-          if (count > 0 && count !== lastUnreadAlertRef.current) {
-            Alert.alert(
-              "Yeni mesaj bildirimi",
-              `Mesaj kutunuzda ${count} yeni mesaj var. Lütfen Geri Bildirim/Mesaj kutusunu kontrol edin.`
-            );
-            lastUnreadAlertRef.current = count;
-          }
-        })
-        .catch(() => {});
     }, [])
   );
 
@@ -164,6 +139,13 @@ export default function CampusHomeScreen({ navigation }) {
   };
 
   useEffect(() => {
+    if (isStudentRole) {
+      applyRoleHeaderOptions(navigation, ROLE_HOME_THEMES.STUDENT);
+    } else if (isFaculty) {
+      applyRoleHeaderOptions(navigation, ROLE_HOME_THEMES.FACULTY);
+    } else if (isAdmin) {
+      applyRoleHeaderOptions(navigation, ROLE_HOME_THEMES.ADMIN);
+    }
     navigation.setOptions({
       headerRight: () => (
         <Pressable style={styles.headerLogout} onPress={handleLogout}>
@@ -171,43 +153,36 @@ export default function CampusHomeScreen({ navigation }) {
         </Pressable>
       ),
     });
-  }, [navigation]);
+  }, [navigation, isStudentRole, isFaculty, isAdmin]);
 
   const renderInsightCard = () => {
     if (isAdmin) {
+      if (adminNextNote) {
+        const when = new Date(adminNextNote.scheduledAt).toLocaleString("tr-TR", {
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        return (
+          <View>
+            <Text style={styles.upNextLabel}>Sıradaki görev</Text>
+            <Text style={styles.upNextTitle}>{adminNextNote.title}</Text>
+            <Text style={styles.upNextMeta}>{when}</Text>
+          </View>
+        );
+      }
       return (
-        <>
-          <Text style={styles.insightTitle}>Yönetici görünümü</Text>
-          <Text style={styles.upNextMuted}>
-            Üniversite yönetim panellerinde tipik olarak duyuru, etkinlik takvimi ve iletişim öne çıkar; ders programı ve
-            sınıf–öğrenci eşlemesi genelde masaüstü web uygulamasında veya SIS ile yapılır. Burada kampüs duyurularını ve
-            etkinlikleri yönetir; öğrenci programını önizlemek isterseniz aşağıdaki kısayolları kullanın.
-          </Text>
-          <Text style={styles.insightStats}>
-            {latestAnnouncements.length} duyuru · {upcomingEvents.length} yakın etkinlik (liste aşağıda)
-          </Text>
-          {ADMIN_WEB_URL ? (
-            <TouchableOpacity
-              style={styles.linkBtn}
-              onPress={() => Linking.openURL(ADMIN_WEB_URL).catch(() => {})}
-            >
-              <MaterialCommunityIcons name="open-in-new" size={18} color={CAMPUS_COLORS.primary} />
-              <Text style={styles.linkBtnText}>Web yönetim paneli</Text>
-            </TouchableOpacity>
-          ) : null}
-        </>
+        <Text style={styles.upNextMuted}>
+          Günlük notlarım ile yapılacak işlerinizi planlayın; zamanı gelince bildirim alırsınız.
+        </Text>
       );
     }
     if (isFaculty) {
       return (
-        <>
-          <Text style={styles.insightTitle}>Akademisyen</Text>
-          <Text style={styles.upNextMuted}>
-            Kendi haftalık ders programınızı &quot;Ders programım&quot; kısayolundan görüntüleyebilirsiniz.
-            Ders programını ekleme, güncelleme ve silme işlemleri yalnızca yönetici tarafından yapılır.
-            Derslikler ekranında anlık sınıf doluluğunu ve etkinlik durumunu görebilirsiniz.
-          </Text>
-        </>
+        <Text style={styles.upNextMuted}>
+          Ders programınız ve derslik durumuna kısayollardan ulaşın.
+        </Text>
       );
     }
     return null;
@@ -271,49 +246,58 @@ export default function CampusHomeScreen({ navigation }) {
     return null;
   };
 
-  const progLine = programLineFromUser(viewerUser);
   const showStudentProfile = isStudentRole && viewerUser;
+  const homeTheme = isAdmin
+    ? ROLE_HOME_THEMES.ADMIN
+    : isFaculty
+      ? ROLE_HOME_THEMES.FACULTY
+      : ROLE_HOME_THEMES.STUDENT;
 
   return (
-    <View style={styles.screenRoot}>
+    <View style={[styles.screenRoot, { backgroundColor: homeTheme.screenBg }]}>
       <CampusDecorBackground />
       <ScrollView
         style={styles.container}
         contentContainerStyle={[styles.content, { paddingBottom: scrollBottomPad }]}
       >
+      {isStudentRole ? (
+        <RoleHomeBanner theme={ROLE_HOME_THEMES.STUDENT} userName={viewerUser?.name} />
+      ) : isFaculty ? (
+        <RoleHomeBanner theme={ROLE_HOME_THEMES.FACULTY} userName={viewerUser?.name} />
+      ) : isAdmin ? (
+        <RoleHomeBanner theme={ROLE_HOME_THEMES.ADMIN} userName={viewerUser?.name} />
+      ) : null}
+
       {showStudentProfile ? (
-        <View style={styles.profileBlock}>
-          <View style={styles.avatarOuter}>
-            {viewerUser.avatarUrl && !avatarLoadFailed ? (
-              <Image
-                source={{ uri: viewerUser.avatarUrl }}
-                style={styles.avatarImage}
-                onError={() => setAvatarLoadFailed(true)}
-              />
-            ) : (
-              <Text style={styles.avatarFallback}>{initialsFromName(viewerUser.name)}</Text>
-            )}
-          </View>
-          <Text style={styles.profileName}>{viewerUser.name}</Text>
-          <Text style={styles.profileEmail}>{viewerUser.email}</Text>
-          {viewerUser.studentNumber ? (
-            <Text style={styles.profileStudentNo}>Öğrenci no: {viewerUser.studentNumber}</Text>
-          ) : null}
-          <Text style={styles.profileProgram}>{progLine || "Sınıf / bölüm ataması bekleniyor — yönetim panelinden atanır."}</Text>
-        </View>
+        <StudentProfileCard user={viewerUser} onUserChange={setViewerUser} />
       ) : null}
 
       <ImageBackground source={{ uri: CAMPUS_IMAGES.studentHero }} style={styles.hero} imageStyle={styles.heroImg}>
-        <View style={styles.heroOverlay}>
-          <Text style={styles.title}>Smart Campus</Text>
-          <Text style={styles.subtitle}>
-            {isAdmin
-              ? "Yönetim — kampüs iletişimi ve içerik; tam program yönetimi web panelde."
-              : isFaculty
-                ? "Akademisyen — duyuru, etkinlik ve haftalık programınızı görüntüleyin."
-                : "Hasan Kalyoncu Üniversitesi — günlük özet ve program."}
-          </Text>
-        </View>
+        {isStudentRole ? (
+          <LinearGradient
+            colors={[
+              "rgba(255,255,255,0.05)",
+              "rgba(30,58,138,0.28)",
+              "rgba(15,23,42,0.72)",
+            ]}
+            locations={[0, 0.5, 1]}
+            style={styles.heroGradient}
+          >
+            <View style={styles.heroTextWrap}>
+              <Text style={[styles.heroTitle, styles.heroTitleOnDark]}>Smart Campus</Text>
+              <Text style={[styles.heroSubtitle, styles.heroSubtitleOnDark]}>
+                Hasan Kalyoncu Üniversitesi
+              </Text>
+            </View>
+          </LinearGradient>
+        ) : (
+          <View style={[styles.heroOverlay, { backgroundColor: homeTheme.heroOverlay }]}>
+            <Text style={[styles.heroTitle, styles.heroTitleOnDark]}>
+              {isAdmin ? homeTheme.headline : homeTheme.headline}
+            </Text>
+            <Text style={[styles.heroSubtitle, styles.heroSubtitleOnDark]}>{homeTheme.subline}</Text>
+          </View>
+        )}
       </ImageBackground>
 
       <View style={styles.upNextCard}>
@@ -329,9 +313,9 @@ export default function CampusHomeScreen({ navigation }) {
             <Text style={styles.upNextHeadTitle}>
               {isAdmin ? "Panel özeti" : isFaculty ? "Kampüs hub" : "Sıradaki ders"}
             </Text>
-            <Text style={styles.upNextHeadSub}>
-              {isAdmin || isFaculty ? "Rolünüze göre bilgi" : "Bugünkü programa göre"}
-            </Text>
+            {!isAdmin && !isFaculty ? (
+              <Text style={styles.upNextHeadSub}>Bugünkü programa göre</Text>
+            ) : null}
           </View>
         </View>
         {loading ? (
@@ -368,6 +352,12 @@ export default function CampusHomeScreen({ navigation }) {
                 <Text style={styles.actionText}>Yeni duyuru ekle</Text>
               </View>
             </TouchableOpacity>
+            <TouchableOpacity style={styles.actionBtn} onPress={() => goAdminDailyNotes()}>
+              <View style={styles.actionRow}>
+                <MaterialCommunityIcons name="notebook-edit-outline" size={22} color={CAMPUS_COLORS.primary} />
+                <Text style={styles.actionText}>Günlük notlarım</Text>
+              </View>
+            </TouchableOpacity>
           </>
         ) : isFaculty ? (
           <>
@@ -383,10 +373,10 @@ export default function CampusHomeScreen({ navigation }) {
                 <Text style={styles.actionText}>Derslik durumu</Text>
               </View>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.actionBtn} onPress={() => navigateFromRoot("FacultyHome")}>
+            <TouchableOpacity style={styles.actionBtn} onPress={() => navigateFromRoot("FacultyPlan")}>
               <View style={styles.actionRow}>
-                <MaterialCommunityIcons name="school-outline" size={22} color={CAMPUS_COLORS.primary} />
-                <Text style={styles.actionText}>Akademisyen ana sayfa</Text>
+                <MaterialCommunityIcons name="calendar-plus" size={22} color={CAMPUS_COLORS.primary} />
+                <Text style={styles.actionText}>Telafi / etkinlik planla</Text>
               </View>
             </TouchableOpacity>
           </>
@@ -406,6 +396,17 @@ export default function CampusHomeScreen({ navigation }) {
             </TouchableOpacity>
           </>
         )}
+        <TouchableOpacity style={styles.actionBtn} onPress={() => goNotifications(navigation)}>
+          <View style={styles.actionRow}>
+            <MaterialCommunityIcons name="bell-outline" size={22} color={CAMPUS_COLORS.primary} />
+            <Text style={styles.actionText}>Bildirimler</Text>
+            {notifUnread > 0 ? (
+              <View style={styles.notifBadge}>
+                <Text style={styles.notifBadgeText}>{notifUnread > 99 ? "99+" : notifUnread}</Text>
+              </View>
+            ) : null}
+          </View>
+        </TouchableOpacity>
         <TouchableOpacity style={[styles.actionBtn, styles.feedbackBtn]} onPress={() => goFeedback(navigation)}>
           <View style={styles.actionRow}>
             <MaterialCommunityIcons name="message-text-outline" size={22} color="#fff" />
@@ -422,9 +423,6 @@ export default function CampusHomeScreen({ navigation }) {
                 <MaterialCommunityIcons name="information-outline" size={22} color={CAMPUS_COLORS.primary} />
                 <Text style={styles.section}>Kampüs rehberi</Text>
               </View>
-              <Text style={styles.guideLead}>
-                Yönetici tarafından güncellenir. Harita ve ulaşım için Harita sekmesine de bakın.
-              </Text>
               {campusGuides.map((g, idx) => (
                 <View key={g.id} style={[styles.guideBlock, idx === 0 && styles.guideBlockFirst]}>
                   <Text style={styles.guideTitle}>{g.title}</Text>
@@ -481,46 +479,6 @@ const styles = StyleSheet.create({
   guideBlockFirst: { marginTop: 0, paddingTop: 0, borderTopWidth: 0 },
   guideTitle: { color: CAMPUS_COLORS.text, fontWeight: "800", fontSize: 15, marginBottom: 6 },
   guideBody: { color: CAMPUS_COLORS.subtext, fontSize: 14, lineHeight: 21 },
-  profileBlock: {
-    alignItems: "center",
-    paddingVertical: 22,
-    paddingHorizontal: 16,
-    marginBottom: 12,
-    backgroundColor: CAMPUS_COLORS.card,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: CAMPUS_COLORS.border,
-  },
-  avatarOuter: {
-    width: 112,
-    height: 112,
-    borderRadius: 56,
-    backgroundColor: CAMPUS_COLORS.cardMuted,
-    alignItems: "center",
-    justifyContent: "center",
-    overflow: "hidden",
-    borderWidth: 3,
-    borderColor: CAMPUS_COLORS.primarySoft,
-  },
-  avatarImage: { width: "100%", height: "100%" },
-  avatarFallback: { fontSize: 36, fontWeight: "900", color: CAMPUS_COLORS.primary },
-  profileName: {
-    marginTop: 14,
-    fontSize: 20,
-    fontWeight: "800",
-    color: CAMPUS_COLORS.text,
-    textAlign: "center",
-  },
-  profileEmail: { marginTop: 4, fontSize: 14, color: CAMPUS_COLORS.subtext },
-  profileStudentNo: { marginTop: 6, fontSize: 14, fontWeight: "700", color: CAMPUS_COLORS.primary },
-  profileProgram: {
-    marginTop: 8,
-    fontSize: 14,
-    color: CAMPUS_COLORS.text,
-    textAlign: "center",
-    lineHeight: 20,
-    fontWeight: "600",
-  },
   hero: {
     minHeight: 142,
     borderRadius: 18,
@@ -528,14 +486,45 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   heroImg: { borderRadius: 18 },
+  heroGradient: {
+    flex: 1,
+    justifyContent: "flex-end",
+    borderRadius: 18,
+  },
+  heroTextWrap: {
+    paddingHorizontal: 20,
+    paddingBottom: 20,
+    paddingTop: 48,
+  },
   heroOverlay: {
     flex: 1,
     justifyContent: "flex-end",
-    padding: 18,
-    backgroundColor: "rgba(255,255,255,0.82)",
+    padding: 20,
   },
-  title: { fontSize: 22, fontWeight: "800", color: CAMPUS_COLORS.text },
-  subtitle: { marginTop: 6, color: CAMPUS_COLORS.subtext, lineHeight: 20 },
+  heroTitle: {
+    fontSize: 24,
+    fontWeight: "800",
+    letterSpacing: 0.2,
+  },
+  heroSubtitle: {
+    marginTop: 6,
+    lineHeight: 22,
+  },
+  heroTitleOnDark: {
+    color: "#FFFFFF",
+    fontSize: 26,
+    textShadowColor: "rgba(0,0,0,0.45)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
+  heroSubtitleOnDark: {
+    color: "rgba(255,255,255,0.95)",
+    fontSize: 15,
+    fontWeight: "600",
+    textShadowColor: "rgba(0,0,0,0.4)",
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
   upNextCard: {
     backgroundColor: CAMPUS_COLORS.card,
     borderRadius: 20,
@@ -600,8 +589,18 @@ const styles = StyleSheet.create({
     padding: 14,
     marginBottom: 10,
   },
-  actionRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  actionText: { color: CAMPUS_COLORS.text, fontWeight: "700" },
+  actionRow: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1 },
+  actionText: { color: CAMPUS_COLORS.text, fontWeight: "700", flex: 1 },
+  notifBadge: {
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: CAMPUS_COLORS.danger,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 6,
+  },
+  notifBadgeText: { color: "#fff", fontSize: 11, fontWeight: "800" },
   feedbackBtn: {
     backgroundColor: CAMPUS_COLORS.primary,
     borderColor: CAMPUS_COLORS.primary,

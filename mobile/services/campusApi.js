@@ -20,6 +20,16 @@ export async function getAuthMe() {
   return response.data?.user || null;
 }
 
+/** Expo push token — telefon bildirimleri için. */
+export async function registerPushToken({ token, platform }) {
+  const headers = await authHeaders();
+  await axios.post(
+    `${API_BASE_URL}/api/auth/push-token`,
+    { token, platform },
+    { headers, timeout: 15000 }
+  );
+}
+
 /** Profil fotoğrafı URL (https) veya null / "" ile kaldırma. */
 export async function patchMyAvatarUrl(avatarUrl) {
   const headers = await authHeaders();
@@ -40,6 +50,15 @@ export async function getCampusAnnouncements() {
   }));
 }
 
+export async function getAnnouncementAudienceOptions() {
+  const headers = await authHeaders();
+  const response = await axios.get(`${API_BASE_URL}/api/announcements/audience-options`, {
+    headers,
+    timeout: 25000,
+  });
+  return response.data;
+}
+
 export async function createCampusAnnouncement(payload) {
   const headers = await authHeaders();
   const response = await axios.post(
@@ -49,6 +68,9 @@ export async function createCampusAnnouncement(payload) {
       content: payload.content,
       category: payload.category || "General",
       date: payload.date || new Date().toISOString(),
+      audienceScope: payload.audienceScope || "TARGETED",
+      programClassIds: payload.programClassIds || [],
+      userIds: payload.userIds || [],
     },
     { headers }
   );
@@ -81,6 +103,8 @@ export async function createCampusEvent(payload) {
       location: payload.location || "Campus",
       category: payload.category || "General",
       date: payload.date || new Date().toISOString(),
+      timeSlot: payload.timeSlot,
+      dayOfWeek: payload.dayOfWeek,
     },
     { headers }
   );
@@ -113,17 +137,53 @@ export async function getCampusClassrooms() {
  * Hem öğrenci hem öğretim elemanı görüntüler; ekran tarafı an itibarıyla
  * boş/dolu rozetlerini ve en yakın alternatifi hesaplar.
  */
+export async function getAvailableClassrooms({ dayOfWeek, timeSlot, date }) {
+  const headers = await authHeaders();
+  const response = await axios.get(`${API_BASE_URL}/api/schedule/classrooms/available`, {
+    headers,
+    params: { dayOfWeek, timeSlot, date: date || undefined },
+    timeout: 20000,
+  });
+  return response.data;
+}
+
 export async function getCampusClassroomsStatus() {
   const headers = await authHeaders();
   const response = await axios.get(`${API_BASE_URL}/api/schedule/classrooms/status`, { headers });
-  return {
-    serverNowIso: response.data?.serverNowIso || null,
-    todayLabel: response.data?.todayLabel || "",
-    todayWeekdayIndex: Number(response.data?.todayWeekdayIndex) || 1,
-    classrooms: response.data?.classrooms || [],
-    todayScheduleEntries: response.data?.todayScheduleEntries || [],
-    todayEvents: response.data?.todayEvents || [],
-  };
+  return response.data || {};
+}
+
+/** Hoca/admin: bugünkü dersi iptal (derslik boşalır, sınıfa bildirim). */
+export async function cancelScheduleEntry(entryId) {
+  const headers = await authHeaders();
+  const response = await axios.post(
+    `${API_BASE_URL}/api/schedule/entry/${entryId}/cancel`,
+    {},
+    { headers, timeout: 20000 }
+  );
+  return response.data;
+}
+
+/** Test: sanal saati ileri sar (backend ALLOW_TIME_SIMULATION=1 gerekir). */
+export async function advanceSimulatedTime(minutes = 40) {
+  const headers = await authHeaders();
+  const response = await axios.post(
+    `${API_BASE_URL}/api/schedule/dev/advance-time`,
+    { minutes },
+    { headers, timeout: 15000 }
+  );
+  return response.data;
+}
+
+export async function getFacultyAlerts() {
+  const headers = await authHeaders();
+  const response = await axios.get(`${API_BASE_URL}/api/campus/alerts/faculty`, { headers });
+  return response.data || { alerts: [], unreadCount: 0 };
+}
+
+export async function markFacultyAlertRead(alertId) {
+  const headers = await authHeaders();
+  await axios.patch(`${API_BASE_URL}/api/campus/alerts/faculty/${alertId}/read`, {}, { headers });
 }
 
 /** Kampüs rehberi maddeleri (giriş yapmış tüm roller; düzenleme yalnız admin web). */
@@ -157,12 +217,12 @@ export async function getFeedbackRecipients(q = "") {
   return response.data?.options || [];
 }
 
-export async function postFeedback({ title, message, recipientUserId, recipientLogin }) {
+export async function postFeedback({ title, message, recipientUserId, recipientLogin, recipientTarget }) {
   const headers = await authHeaders();
   const response = await axios.post(
     `${API_BASE_URL}/api/feedback`,
-    { title, message, recipientUserId, recipientLogin },
-    { headers, timeout: 30000 }
+    { title, message, recipientUserId, recipientLogin, recipientTarget },
+    { headers, timeout: recipientTarget ? 120000 : 30000 }
   );
   return response.data;
 }
@@ -218,4 +278,69 @@ export async function deleteAcademicScheduleEntry(id) {
   const headers = await authHeaders();
   const response = await axios.delete(`${API_BASE_URL}/api/academic/schedule-entries/${id}`, { headers });
   return response.data;
+}
+
+export async function getFacultyTeachingCourses() {
+  const headers = await authHeaders();
+  const response = await axios.get(`${API_BASE_URL}/api/academic/faculty-teaching`, { headers });
+  return response.data || { courses: [], programClasses: [] };
+}
+
+export async function createMakeupLesson(payload) {
+  const headers = await authHeaders();
+  const response = await axios.post(`${API_BASE_URL}/api/academic/makeup-lessons`, payload, { headers });
+  return response.data;
+}
+
+export async function getAppNotifications() {
+  const headers = await authHeaders();
+  const response = await axios.get(`${API_BASE_URL}/api/campus/notifications`, { headers });
+  return response.data || { notifications: [], unreadCount: 0 };
+}
+
+export async function markAppNotificationRead(id) {
+  const headers = await authHeaders();
+  await axios.patch(`${API_BASE_URL}/api/campus/notifications/${id}/read`, {}, { headers });
+}
+
+export async function markAllAppNotificationsRead(type) {
+  const headers = await authHeaders();
+  await axios.patch(`${API_BASE_URL}/api/campus/notifications/read-all`, null, {
+    headers,
+    params: type ? { type } : {},
+  });
+}
+
+export async function getAdminDailyNotes() {
+  const headers = await authHeaders();
+  const response = await axios.get(`${API_BASE_URL}/api/campus/admin-notes`, { headers });
+  return response.data || { notes: [], nextNote: null };
+}
+
+export async function createAdminNote(payload) {
+  const headers = await authHeaders();
+  const response = await axios.post(`${API_BASE_URL}/api/campus/admin-notes`, payload, { headers });
+  return response.data;
+}
+
+export async function completeAdminNote(id) {
+  const headers = await authHeaders();
+  const response = await axios.patch(
+    `${API_BASE_URL}/api/campus/admin-notes/${id}/complete`,
+    {},
+    { headers }
+  );
+  return response.data;
+}
+
+export async function deleteAdminNote(id) {
+  const headers = await authHeaders();
+  const response = await axios.delete(`${API_BASE_URL}/api/campus/admin-notes/${id}`, { headers });
+  return response.data;
+}
+
+export async function getUnreadNotificationCount() {
+  const headers = await authHeaders();
+  const response = await axios.get(`${API_BASE_URL}/api/campus/notifications`, { headers, timeout: 12000 });
+  return Number(response.data?.unreadCount || 0);
 }

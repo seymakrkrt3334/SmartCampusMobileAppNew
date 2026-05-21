@@ -1,5 +1,18 @@
 const { PrismaClient } = require("@prisma/client");
 const { weekdayIndexFromLabel, normalizeLessonKind } = require("../utils/scheduleWeekday");
+const {
+  validateScheduleEntryFields,
+  findScheduleConflicts,
+} = require("../utils/scheduleValidation");
+const { validateEmail } = require("../utils/validators");
+const {
+  facultyProgramClassIds,
+  facultyMayEditProgramClass,
+} = require("../utils/facultyProgramAccess");
+const { buildAudienceCreateRows } = require("../utils/announcementVisibility");
+const { createAppNotification } = require("../utils/appNotifications");
+const { toIsoDate } = require("../utils/turkishHolidays");
+const { getClassroomAvailability, roomNamesMatch } = require("../utils/classroomAvailability");
 
 const prisma = new PrismaClient();
 
@@ -27,9 +40,9 @@ async function ensureProgramClassesForDepartment(departmentId, years) {
   }
 }
 
-const listFacultiesTree = async (_req, res) => {
+const listFacultiesTree = async (req, res) => {
   try {
-    const faculties = await prisma.faculty.findMany({
+    let faculties = await prisma.faculty.findMany({
       orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
       include: {
         departments: {
@@ -40,6 +53,22 @@ const listFacultiesTree = async (_req, res) => {
         },
       },
     });
+
+    if (req.user.role === "FACULTY") {
+      const allowed = new Set(await facultyProgramClassIds(req.user.id));
+      faculties = faculties
+        .map((f) => ({
+          ...f,
+          departments: f.departments
+            .map((d) => ({
+              ...d,
+              programClasses: d.programClasses.filter((pc) => allowed.has(pc.id)),
+            }))
+            .filter((d) => d.programClasses.length > 0),
+        }))
+        .filter((f) => f.departments.length > 0);
+    }
+
     return res.status(200).json({ faculties });
   } catch (error) {
     return res.status(500).json({ message: "Fakülteler yüklenemedi.", error: error.message });
@@ -128,6 +157,12 @@ const listScheduleEntries = async (req, res) => {
     if (!programClassId) {
       return res.status(400).json({ message: "programClassId sorgu parametresi gerekli." });
     }
+    if (req.user.role === "FACULTY") {
+      const ok = await facultyMayEditProgramClass(req.user.id, programClassId, req.user.role);
+      if (!ok) {
+        return res.status(403).json({ message: "Bu sınıfın programını görüntüleme yetkiniz yok." });
+      }
+    }
     const entries = await prisma.courseScheduleEntry.findMany({
       where: { programClassId },
       orderBy: [{ weekdayIndex: "asc" }, { sortOrder: "asc" }, { id: "asc" }],
@@ -151,24 +186,51 @@ const createScheduleEntry = async (req, res) => {
       lessonKind,
       sortOrder,
     } = req.body;
-    if (!programClassId || !dayOfWeek || !timeSlot || !courseName) {
-      return res.status(400).json({
-        message: "programClassId, dayOfWeek, timeSlot ve courseName gerekli.",
-      });
+
+    const fields = validateScheduleEntryFields({
+      programClassId,
+      dayOfWeek,
+      timeSlot,
+      courseName,
+    });
+    if (!fields.ok) {
+      return res.status(400).json({ message: fields.message });
     }
+
     const pc = await prisma.programClass.findUnique({ where: { id: Number(programClassId) } });
     if (!pc) {
       return res.status(404).json({ message: "Sınıf (program) bulunamadı." });
     }
-    const dayLabel = String(dayOfWeek).trim();
+
+    const mayEdit = await facultyMayEditProgramClass(req.user.id, programClassId, req.user.role);
+    if (!mayEdit) {
+      return res.status(403).json({ message: "Bu sınıfın programını düzenleme yetkiniz yok." });
+    }
+    if (req.user.role === "FACULTY" && normalizeLessonKind(lessonKind) === "MAKEUP") {
+      return res.status(403).json({
+        message: "Ek/telafi dersi Telafi planlama ekranından ekleyin.",
+      });
+    }
+
+    const conflicts = await findScheduleConflicts(prisma, {
+      programClassId: Number(programClassId),
+      dayOfWeek: fields.dayOfWeek,
+      range: fields.range,
+      classroom: classroom || "-",
+    });
+    if (conflicts.length) {
+      return res.status(409).json({ message: conflicts[0].message });
+    }
+
+    const dayLabel = fields.dayOfWeek;
     const entry = await prisma.courseScheduleEntry.create({
       data: {
         programClassId: Number(programClassId),
         dayOfWeek: dayLabel,
-        weekdayIndex: weekdayIndexFromLabel(dayLabel),
+        weekdayIndex: fields.weekdayIndex,
         sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : 0,
         lessonKind: normalizeLessonKind(lessonKind),
-        timeSlot: String(timeSlot).trim(),
+        timeSlot: fields.timeSlot,
         courseCode:
           courseCode != null && String(courseCode).trim() !== "" ? String(courseCode).trim() : null,
         courseName: String(courseName).trim(),
@@ -191,14 +253,49 @@ const updateScheduleEntry = async (req, res) => {
     if (!existing) {
       return res.status(404).json({ message: "Kayıt bulunamadı." });
     }
-    const nextDay = dayOfWeek != null ? String(dayOfWeek).trim() : existing.dayOfWeek;
+
+    const mayEdit = await facultyMayEditProgramClass(
+      req.user.id,
+      existing.programClassId,
+      req.user.role
+    );
+    if (!mayEdit) {
+      return res.status(403).json({ message: "Bu ders satırını düzenleme yetkiniz yok." });
+    }
+    if (req.user.role === "FACULTY" && normalizeLessonKind(existing.lessonKind) === "MAKEUP") {
+      return res.status(403).json({ message: "Ek ders satırı buradan düzenlenemez." });
+    }
+
+    const merged = {
+      programClassId: existing.programClassId,
+      dayOfWeek: dayOfWeek != null ? dayOfWeek : existing.dayOfWeek,
+      timeSlot: timeSlot != null ? timeSlot : existing.timeSlot,
+      courseName: courseName != null ? courseName : existing.courseName,
+    };
+    const fields = validateScheduleEntryFields(merged);
+    if (!fields.ok) {
+      return res.status(400).json({ message: fields.message });
+    }
+
+    const conflicts = await findScheduleConflicts(prisma, {
+      programClassId: existing.programClassId,
+      dayOfWeek: fields.dayOfWeek,
+      range: fields.range,
+      classroom: classroom != null ? classroom : existing.classroom,
+      excludeId: id,
+    });
+    if (conflicts.length) {
+      return res.status(409).json({ message: conflicts[0].message });
+    }
+
+    const nextDay = fields.dayOfWeek;
     const entry = await prisma.courseScheduleEntry.update({
       where: { id },
       data: {
         ...(dayOfWeek != null
-          ? { dayOfWeek: nextDay, weekdayIndex: weekdayIndexFromLabel(nextDay) }
+          ? { dayOfWeek: nextDay, weekdayIndex: fields.weekdayIndex }
           : {}),
-        ...(timeSlot != null ? { timeSlot: String(timeSlot).trim() } : {}),
+        ...(timeSlot != null ? { timeSlot: fields.timeSlot } : {}),
         ...(courseName != null ? { courseName: String(courseName).trim() } : {}),
         ...(courseCode !== undefined
           ? {
@@ -228,6 +325,18 @@ const updateScheduleEntry = async (req, res) => {
 const deleteScheduleEntry = async (req, res) => {
   try {
     const id = Number(req.params.id);
+    const existing = await prisma.courseScheduleEntry.findUnique({ where: { id } });
+    if (!existing) {
+      return res.status(404).json({ message: "Kayıt bulunamadı." });
+    }
+    const mayEdit = await facultyMayEditProgramClass(
+      req.user.id,
+      existing.programClassId,
+      req.user.role
+    );
+    if (!mayEdit) {
+      return res.status(403).json({ message: "Bu ders satırını silme yetkiniz yok." });
+    }
     await prisma.courseScheduleEntry.delete({ where: { id } });
     return res.status(200).json({ message: "Silindi." });
   } catch (error) {
@@ -333,6 +442,13 @@ const bulkAssignStudentsByEmails = async (req, res) => {
       return res.status(400).json({ message: "Tek seferde en fazla 5000 e-posta." });
     }
 
+    const invalid = normalized.filter((e) => !validateEmail(e).ok);
+    if (invalid.length) {
+      return res.status(400).json({
+        message: `Geçersiz e-posta formatı (${invalid.length} adet). Örnek: ogr0001@bulk.hku.local`,
+      });
+    }
+
     const result = await prisma.user.updateMany({
       where: { role: "STUDENT", email: { in: normalized } },
       data: { programClassId: pcId },
@@ -425,6 +541,212 @@ const patchStudentProgramClass = async (req, res) => {
   }
 };
 
+/** Akademisyenin verdiği dersler (atanmış sınıflardan). */
+const listFacultyTeaching = async (req, res) => {
+  try {
+    if (req.user.role !== "FACULTY" && req.user.role !== "ADMIN") {
+      return res.status(403).json({ message: "Yalnızca öğretim üyeleri." });
+    }
+    const me = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { name: true },
+    });
+    const name = String(me?.name || "").trim();
+    const pcIds =
+      req.user.role === "ADMIN"
+        ? (await prisma.programClass.findMany({ select: { id: true } })).map((p) => p.id)
+        : await facultyProgramClassIds(req.user.id);
+
+    if (!pcIds.length) {
+      return res.status(200).json({ courses: [], programClasses: [] });
+    }
+
+    const entries = await prisma.courseScheduleEntry.findMany({
+      where: {
+        programClassId: { in: pcIds },
+        lessonKind: { not: "MAKEUP" },
+        cancelledAt: null,
+        ...(name ? { instructor: { contains: name } } : {}),
+      },
+      include: {
+        programClass: {
+          include: { department: { include: { faculty: true } } },
+        },
+      },
+      orderBy: [{ courseName: "asc" }, { id: "asc" }],
+    });
+
+    const seen = new Set();
+    const courses = [];
+    for (const e of entries) {
+      const key = `${e.programClassId}:${e.courseCode || ""}:${e.courseName}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const pc = e.programClass;
+      courses.push({
+        id: e.id,
+        courseName: e.courseName,
+        courseCode: e.courseCode,
+        programClassId: e.programClassId,
+        defaultDay: e.dayOfWeek,
+        defaultTimeSlot: e.timeSlot,
+        defaultClassroom: e.classroom,
+        label: `${e.courseName}${e.courseCode ? ` (${e.courseCode})` : ""} — ${
+          pc?.department?.faculty?.name || ""
+        } › ${pc?.department?.name || ""} › ${pc?.classYear}. sınıf`,
+      });
+    }
+
+    const programClasses = await prisma.programClass.findMany({
+      where: { id: { in: pcIds } },
+      include: { department: { include: { faculty: true } } },
+      orderBy: [{ departmentId: "asc" }, { classYear: "asc" }],
+    });
+
+    return res.status(200).json({
+      courses,
+      programClasses: programClasses.map((pc) => ({
+        id: pc.id,
+        classYear: pc.classYear,
+        label: `${pc.department?.faculty?.name || ""} › ${pc.department?.name || ""} › ${pc.classYear}. sınıf`,
+      })),
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Ders listesi yüklenemedi.", error: error.message });
+  }
+};
+
+/** Ek/telafi ders: programa ekler + hedef sınıfa duyuru. */
+const createMakeupLesson = async (req, res) => {
+  try {
+    const {
+      programClassId,
+      courseName,
+      courseCode,
+      dayOfWeek,
+      timeSlot,
+      classroom,
+      sessionDate,
+      notes,
+    } = req.body;
+
+    const pcId = Number(programClassId);
+    const mayEdit = await facultyMayEditProgramClass(req.user.id, pcId, req.user.role);
+    if (!mayEdit) {
+      return res.status(403).json({ message: "Bu sınıfa ek ders ekleme yetkiniz yok." });
+    }
+
+    const fields = validateScheduleEntryFields({
+      programClassId: pcId,
+      dayOfWeek,
+      timeSlot,
+      courseName,
+    });
+    if (!fields.ok) {
+      return res.status(400).json({ message: fields.message });
+    }
+
+    const me = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { name: true },
+    });
+    const instructor = String(me?.name || "").trim() || "-";
+
+    let sessionDt = null;
+    const sessionIso = sessionDate ? String(sessionDate).slice(0, 10) : null;
+    if (sessionIso) {
+      const d = new Date(`${sessionIso}T12:00:00`);
+      if (Number.isFinite(d.getTime())) sessionDt = d;
+    }
+
+    const room = String(classroom || "").trim();
+    if (room && room !== "-") {
+      const avail = await getClassroomAvailability(prisma, {
+        dayOfWeek: fields.dayOfWeek,
+        timeSlot: fields.timeSlot,
+        eventDateIso: sessionIso ? `${sessionIso}T12:00:00` : undefined,
+      });
+      if (!avail.ok) {
+        return res.status(400).json({ message: avail.message });
+      }
+      const busy = avail.busyClassrooms.find((b) => roomNamesMatch(b.name, room));
+      if (busy) {
+        return res.status(409).json({
+          message: `Seçilen saatte "${room}" dolu (${busy.conflict?.title || "çakışan kayıt"}). Liste yenileyip başka derslik seçin.`,
+        });
+      }
+    }
+
+    const entry = await prisma.courseScheduleEntry.create({
+      data: {
+        programClassId: pcId,
+        dayOfWeek: fields.dayOfWeek,
+        weekdayIndex: fields.weekdayIndex,
+        sortOrder: 99,
+        lessonKind: "MAKEUP",
+        timeSlot: fields.timeSlot,
+        courseCode:
+          courseCode != null && String(courseCode).trim() !== "" ? String(courseCode).trim() : null,
+        courseName: String(courseName).trim(),
+        classroom: String(classroom || "").trim() || "-",
+        instructor,
+        sessionDate: sessionDt,
+      },
+    });
+
+    const dateForAnn = sessionDt || new Date();
+    const annTitle = `Ek ders: ${entry.courseName}`;
+    const annBody = [
+      "Telafi / ek ders",
+      "",
+      `Ders: ${entry.courseName}`,
+      `Gün: ${fields.dayOfWeek}`,
+      `Saat: ${fields.timeSlot}`,
+      `Derslik: ${entry.classroom}`,
+      sessionDt ? `Tarih: ${toIsoDate(sessionDt)}` : null,
+      notes ? String(notes).trim() : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const audienceRows = buildAudienceCreateRows([pcId], []);
+    await prisma.announcement.create({
+      data: {
+        title: annTitle,
+        content: annBody,
+        category: "Telafi",
+        date: dateForAnn,
+        authorId: req.user.id,
+        audienceScope: "TARGETED",
+        audiences: { create: audienceRows },
+      },
+    });
+
+    const students = await prisma.user.findMany({
+      where: { role: "STUDENT", programClassId: pcId },
+      select: { id: true },
+      take: 50,
+    });
+    for (const s of students) {
+      createAppNotification({
+        userId: s.id,
+        type: "SCHEDULE",
+        title: annTitle,
+        body: `${fields.dayOfWeek} ${fields.timeSlot} · ${entry.classroom}`,
+        linkKind: "schedule",
+        linkId: entry.id,
+      }).catch(() => {});
+    }
+
+    return res.status(201).json({
+      message: "Ek ders programa eklendi ve sınıfa duyuruldu.",
+      scheduleEntry: entry,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: "Ek ders eklenemedi.", error: error.message });
+  }
+};
+
 module.exports = {
   listFacultiesTree,
   createFaculty,
@@ -434,6 +756,8 @@ module.exports = {
   createScheduleEntry,
   updateScheduleEntry,
   deleteScheduleEntry,
+  listFacultyTeaching,
+  createMakeupLesson,
   listStudents,
   bulkAssignStudentsByEmails,
   patchStudentProgramClass,

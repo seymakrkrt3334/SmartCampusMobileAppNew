@@ -1,5 +1,4 @@
 import React from "react";
-import { View } from "react-native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { createStackNavigator } from "@react-navigation/stack";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -11,40 +10,33 @@ import CampusAddAnnouncementScreen from "../screens/CampusAddAnnouncementScreen"
 import CampusEventsScreen from "../screens/CampusEventsScreen";
 import CampusEventDetailScreen from "../screens/CampusEventDetailScreen";
 import CampusAddEventScreen from "../screens/CampusAddEventScreen";
-import CampusScheduleScreen from "../screens/CampusScheduleScreen";
+import ScheduleRootScreen from "../screens/ScheduleRootScreen";
 import CampusClassroomsScreen from "../screens/CampusClassroomsScreen";
 import FeedbackScreen from "../screens/FeedbackScreen";
 import CampusMapScreen from "../screens/CampusMapScreen";
 import CampusFoodPlaceholderScreen from "../screens/CampusFoodPlaceholderScreen";
-import StudentMoreScreen from "../screens/StudentMoreScreen";
-import AiChatFab from "../components/AiChatFab";
 import CAMPUS_COLORS from "../constants/campusColors";
+import { defaultStackScreenOptions } from "./defaultStackScreenOptions";
+import { studentStackHeaderLeft } from "./stackHeaderOptions";
 
 const Tab = createBottomTabNavigator();
 const Stack = createStackNavigator();
 
-const stackCardStyle = { backgroundColor: CAMPUS_COLORS.shellNavy };
 const headerOptions = {
-  headerStyle: {
-    backgroundColor: CAMPUS_COLORS.card,
-    shadowColor: "transparent",
-    elevation: 0,
-    borderBottomWidth: 1,
-    borderBottomColor: CAMPUS_COLORS.border,
-  },
-  headerTintColor: CAMPUS_COLORS.text,
-  headerTitleStyle: { fontWeight: "700", color: CAMPUS_COLORS.text, fontSize: 17 },
-  cardStyle: stackCardStyle,
+  ...defaultStackScreenOptions,
+  headerLeft: studentStackHeaderLeft(CAMPUS_COLORS.text),
+};
+
+const campusHubHeader = {
+  title: "Campus Hub",
+  headerBackTitleVisible: false,
+  headerLeft: () => null,
 };
 
 function HomeStackScreen() {
   return (
     <Stack.Navigator screenOptions={headerOptions}>
-      <Stack.Screen
-        name="CampusHome"
-        component={CampusHomeScreen}
-        options={{ title: "Kampüs", headerBackTitleVisible: false }}
-      />
+      <Stack.Screen name="CampusHome" component={CampusHomeScreen} options={campusHubHeader} />
       <Stack.Screen
         name="CampusAnnouncementDetail"
         component={CampusAnnouncementDetailScreen}
@@ -64,8 +56,11 @@ function ScheduleStackScreen() {
     <Stack.Navigator screenOptions={headerOptions}>
       <Stack.Screen
         name="CampusSchedule"
-        component={CampusScheduleScreen}
-        options={{ title: "Ders programı", headerBackTitleVisible: false }}
+        component={ScheduleRootScreen}
+        options={({ route }) => ({
+          title: route.params?.adminTitle || "Program",
+          headerBackTitleVisible: false,
+        })}
       />
     </Stack.Navigator>
   );
@@ -102,11 +97,6 @@ function MenuStackScreen() {
         name="CampusClassrooms"
         component={CampusClassroomsScreen}
         options={{ title: "Sınıflar", headerBackTitleVisible: false }}
-      />
-      <Stack.Screen
-        name="StudentMore"
-        component={StudentMoreScreen}
-        options={{ title: "Servisler", headerBackTitleVisible: false }}
       />
       <Stack.Screen
         name="CampusAnnouncements"
@@ -153,7 +143,6 @@ export default function StudentMainTabs() {
   const tabBarHeight = 52 + bottomInset;
 
   return (
-    <View style={{ flex: 1 }}>
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
@@ -213,12 +202,6 @@ export default function StudentMainTabs() {
       <Tab.Screen
         name="MenuTab"
         component={MenuStackScreen}
-        listeners={({ navigation }) => ({
-          tabPress: () => {
-            // "Sınıflar" sekmesine her basışta derslik ana ekranına dön.
-            navigation.navigate("MenuTab", { screen: "CampusClassrooms" });
-          },
-        })}
         options={{
           tabBarLabel: "Sınıflar",
           tabBarIcon: ({ color, size }) => (
@@ -227,7 +210,5 @@ export default function StudentMainTabs() {
         }}
       />
     </Tab.Navigator>
-    <AiChatFab bottomExtra={62} />
-    </View>
   );
 }

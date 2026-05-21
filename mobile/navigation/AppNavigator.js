@@ -9,31 +9,19 @@ import CampusClassroomsScreen from "../screens/CampusClassroomsScreen";
 import AdminDashboardScreen from "../screens/AdminDashboardScreen";
 import FacultyHomeScreen from "../screens/FacultyHomeScreen";
 import FacultyScheduleEditorScreen from "../screens/FacultyScheduleEditorScreen";
+import FacultyPlanScreen from "../screens/FacultyPlanScreen";
+import NotificationsScreen from "../screens/NotificationsScreen";
+import AdminDailyNotesScreen from "../screens/AdminDailyNotesScreen";
 import StudentMainTabs from "./StudentMainTabs";
+import { defaultStackScreenOptions } from "./defaultStackScreenOptions";
+import { smartHeaderLeft } from "./stackHeaderOptions";
 import CAMPUS_COLORS from "../constants/campusColors";
 
 const Stack = createStackNavigator();
 
 export default function AppNavigator({ initialRouteName = "LoginHub" }) {
   return (
-    <Stack.Navigator
-      initialRouteName={initialRouteName}
-      screenOptions={{
-        headerStyle: {
-          backgroundColor: CAMPUS_COLORS.card,
-          shadowColor: "transparent",
-          elevation: 0,
-        },
-        headerTintColor: CAMPUS_COLORS.text,
-        headerTitleStyle: {
-          fontWeight: "600",
-          color: CAMPUS_COLORS.text,
-        },
-        cardStyle: {
-          backgroundColor: CAMPUS_COLORS.shellNavy,
-        },
-      }}
-    >
+    <Stack.Navigator initialRouteName={initialRouteName} screenOptions={defaultStackScreenOptions}>
       <Stack.Screen
         name="LoginHub"
         component={LoginHubScreen}
@@ -54,35 +42,52 @@ export default function AppNavigator({ initialRouteName = "LoginHub" }) {
       <Stack.Screen
         name="Register"
         component={RegisterScreen}
-        options={{ title: "Create Account", headerBackTitleVisible: false }}
+        options={{ title: "Kayıt ol" }}
       />
       <Stack.Screen
         name="Feedback"
         component={FeedbackScreen}
-        options={{ title: "Feedback" }}
+        options={{ title: "Mesajlar" }}
       />
       <Stack.Screen
         name="AdminDashboard"
         component={AdminDashboardScreen}
         options={{
-          title: "Admin panel",
+          title: "Yönetim",
           headerBackTitleVisible: false,
           headerLeft: () => null,
+          headerStyle: { backgroundColor: "#FEF3C7" },
         }}
       />
       <Stack.Screen
         name="FacultyHome"
         component={FacultyHomeScreen}
         options={{
-          title: "Faculty home",
+          title: "Akademisyen",
           headerBackTitleVisible: false,
           headerLeft: () => null,
+          headerStyle: { backgroundColor: "#CCFBF1" },
         }}
       />
       <Stack.Screen
         name="FacultyScheduleEditor"
         component={FacultyScheduleEditorScreen}
-        options={{ title: "Ders programı yönetimi", headerBackTitleVisible: true }}
+        options={{ title: "Ders programı yönetimi" }}
+      />
+      <Stack.Screen
+        name="FacultyPlan"
+        component={FacultyPlanScreen}
+        options={{ title: "Telafi & Etkinlik Planla" }}
+      />
+      <Stack.Screen
+        name="Notifications"
+        component={NotificationsScreen}
+        options={{ title: "Bildirimler" }}
+      />
+      <Stack.Screen
+        name="AdminDailyNotes"
+        component={AdminDailyNotesScreen}
+        options={{ title: "Günlük notlarım" }}
       />
       <Stack.Screen
         name="StudentMain"
@@ -92,12 +97,16 @@ export default function AppNavigator({ initialRouteName = "LoginHub" }) {
       <Stack.Screen
         name="CampusSchedule"
         component={CampusScheduleScreen}
-        options={{ title: "Campus Schedule", headerBackTitleVisible: false }}
+        options={{ title: "Ders programı" }}
       />
       <Stack.Screen
         name="CampusClassrooms"
         component={CampusClassroomsScreen}
-        options={{ title: "Campus Classrooms", headerBackTitleVisible: false }}
+        options={({ navigation }) => ({
+          title: "Sınıflar",
+          headerBackTitleVisible: false,
+          headerLeft: navigation.canGoBack() ? smartHeaderLeft(CAMPUS_COLORS.text) : () => null,
+        })}
       />
     </Stack.Navigator>
   );

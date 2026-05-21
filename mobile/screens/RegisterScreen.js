@@ -1,4 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  authBotPayload,
+  validateEmail,
+  validateName,
+  validatePassword,
+} from "../utils/validation";
 import axios from "axios";
 import {
   ActivityIndicator,
@@ -43,7 +49,9 @@ export default function RegisterScreen({ navigation }) {
   const [classQuery, setClassQuery] = useState("");
   const [programClassId, setProgramClassId] = useState(null);
   const [banner, setBanner] = useState({ text: "", type: "success" });
+  const [honeypot, setHoneypot] = useState("");
   const fadeAnim = useRef(new Animated.Value(0)).current;
+  const formOpenedAt = useRef(Date.now());
 
   useEffect(() => {
     let cancelled = false;
@@ -85,8 +93,23 @@ export default function RegisterScreen({ navigation }) {
   };
 
   const handleRegister = async () => {
-    if (!name.trim() || !email.trim() || !password.trim()) {
-      showBanner("Ad, e-posta ve şifre doldurulmalı.", "error");
+    if (honeypot.trim()) {
+      return;
+    }
+
+    const nameCheck = validateName(name);
+    if (!nameCheck.ok) {
+      showBanner(nameCheck.message, "error");
+      return;
+    }
+    const emailCheck = validateEmail(email);
+    if (!emailCheck.ok) {
+      showBanner(emailCheck.message, "error");
+      return;
+    }
+    const passwordCheck = validatePassword(password);
+    if (!passwordCheck.ok) {
+      showBanner(passwordCheck.message, "error");
       return;
     }
     if (!programClassId) {
@@ -100,10 +123,11 @@ export default function RegisterScreen({ navigation }) {
       await axios.post(
         `${API_BASE_URL}/api/auth/register`,
         {
-          name: name.trim(),
-          email: email.trim(),
-          password,
+          name: nameCheck.value,
+          email: emailCheck.value,
+          password: passwordCheck.value,
           programClassId,
+          ...authBotPayload(formOpenedAt.current),
         },
         { timeout: 20000 }
       );
@@ -181,11 +205,21 @@ export default function RegisterScreen({ navigation }) {
             onChangeText={setEmail}
           />
 
+          <TextInput
+            style={styles.hpField}
+            value={honeypot}
+            onChangeText={setHoneypot}
+            autoComplete="off"
+            importantForAutofill="no"
+            accessibilityElementsHidden
+            accessible={false}
+          />
+
           <Text style={styles.fieldLabel}>Şifre</Text>
           <View style={styles.passwordWrap}>
             <TextInput
               style={[styles.input, styles.passwordInput]}
-              placeholder="En az 6 karakter önerilir"
+              placeholder="En az 8 karakter, harf ve rakam"
               placeholderTextColor={CAMPUS_COLORS.subtext}
               secureTextEntry={!showPassword}
               value={password}
@@ -406,4 +440,11 @@ const styles = StyleSheet.create({
   buttonText: { color: "#fff", fontSize: 16, fontWeight: "800" },
   link: { textAlign: "center", marginTop: 18, color: CAMPUS_COLORS.subtext, fontSize: 14 },
   linkStrong: { color: CAMPUS_COLORS.primaryDark, fontWeight: "800" },
+  hpField: {
+    position: "absolute",
+    left: -9999,
+    width: 1,
+    height: 1,
+    opacity: 0,
+  },
 });

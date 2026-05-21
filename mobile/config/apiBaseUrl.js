@@ -1,12 +1,16 @@
+import Constants from "expo-constants";
+
 /**
- * Expo Go / fiziksel cihazda backend'e baglanmak icin bilgisayarinin Wi-Fi IP'sini kullan.
- * mobile/.env icinde: EXPO_PUBLIC_API_URL=http://192.168.x.x:3000
- * Degisiklikten sonra Metro'yu durdurup tekrar baslat (Ctrl+C, sonra npm start).
+ * Öncelik: app.config.js extra → EXPO_PUBLIC_API_URL → varsayılan port 3001
+ * Fiziksel telefon: mobile/.env içinde bilgisayar Wi-Fi IP (ipconfig)
+ * Android emülatör (aynı PC): http://10.0.2.2:3001
  */
-const raw = process.env.EXPO_PUBLIC_API_URL;
+/** .env (Metro) öncelikli; app.config extra yedek (eski IP önbelleğini önler) */
+const fromEnv = process.env.EXPO_PUBLIC_API_URL;
+const fromExtra = Constants.expoConfig?.extra?.apiUrl;
+const raw = fromEnv || fromExtra;
 
 const normalized =
   typeof raw === "string" && raw.trim() ? raw.trim().replace(/\/$/, "") : "";
 
-// Web / emülatör için localhost; telefonda mutlaka .env ile LAN IP ver.
-export const API_BASE_URL = normalized || "http://localhost:3000";
+export const API_BASE_URL = normalized || "http://10.28.3.9:3001";

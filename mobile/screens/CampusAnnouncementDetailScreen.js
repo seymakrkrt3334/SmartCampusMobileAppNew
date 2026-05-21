@@ -1,19 +1,27 @@
 import React from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { useNavigation } from "@react-navigation/native";
 import CampusCard from "../components/CampusCard";
 import CAMPUS_COLORS from "../constants/campusColors";
+import { safeGoBack } from "../navigation/stackHeaderOptions";
 
 export default function CampusAnnouncementDetailScreen({ route }) {
-  const { item } = route.params;
+  const navigation = useNavigation();
+  const item = route.params?.item;
+
+  if (!item) {
+    safeGoBack(navigation);
+    return null;
+  }
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <CampusCard>
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>Announcement</Text>
+          <Text style={styles.badgeText}>Duyuru</Text>
         </View>
         <Text style={styles.title}>{item.title}</Text>
-        <Text style={styles.meta}>{new Date(item.date).toLocaleString()}</Text>
+        <Text style={styles.meta}>{new Date(item.date).toLocaleString("tr-TR")}</Text>
         <Text style={styles.body}>{item.content}</Text>
       </CampusCard>
     </ScrollView>

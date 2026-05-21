@@ -9,94 +9,14 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import CampusCard from "../components/CampusCard";
 import CampusDecorBackground from "../components/CampusDecorBackground";
 import CAMPUS_COLORS from "../constants/campusColors";
-import { getCampusClassroomsStatus } from "../services/campusApi";
-import { parseSlotRange } from "../utils/scheduleDayUtils";
+import { goFacultyPlan } from "../navigation/navigationHelpers";
+import { getCampusClassroomsStatus, markFacultyAlertRead } from "../services/campusApi";
 
-/** Tek bir gün içindeki ders ve etkinliklerin sırlanmış birleşik listesi. */
-function buildOccupancyList(scheduleItems = [], eventItems = []) {
-  const list = [];
-  for (const item of scheduleItems) {
-    const slot = parseSlotRange(item.timeSlot);
-    if (!slot) continue;
-    list.push({
-      kind: "class",
-      startMin: slot.start,
-      endMin: slot.end,
-      timeText: item.timeSlot,
-      title: item.courseName + (item.lessonKind === "LAB" ? " (LAB)" : ""),
-      subtitle: [
-        item.courseCode,
-        item.programClass?.department?.name &&
-          `${item.programClass.department.name} · ${item.programClass.classYear}. sınıf`,
-        item.instructor,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      raw: item,
-    });
-  }
-  for (const ev of eventItems) {
-    const d = new Date(ev.date);
-    if (!Number.isFinite(d.getTime())) continue;
-    const startMin = d.getHours() * 60 + d.getMinutes();
-    // Etkinlik bitiş saati alanı yok; varsayılan 90 dakika.
-    const endMin = Math.min(startMin + 90, 24 * 60 - 1);
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    list.push({
-      kind: "event",
-      startMin,
-      endMin,
-      timeText: `${hh}:${mm}`,
-      title: ev.title || "Etkinlik",
-      subtitle: ev.category ? `Etkinlik · ${ev.category}` : "Etkinlik",
-      raw: ev,
-    });
-  }
-  list.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
-  return list;
-}
-
-/**
- * Aynı sınıfın bugünkü tüm meşgul aralıklarına göre o anki / sıradaki durumu hesaplar.
- * Saat istemcinin yerel saati ile karşılaştırılır.
- */
-function computeStatus(occupancy, nowMin) {
-  if (!occupancy.length) {
-    return { status: "free", current: null, next: null };
-  }
-  let current = null;
-  let next = null;
-  for (const slot of occupancy) {
-    if (nowMin >= slot.startMin && nowMin < slot.endMin) {
-      current = slot;
-      break;
-    }
-    if (slot.startMin > nowMin && !next) {
-      next = slot;
-    }
-  }
-  if (current) return { status: "busy", current, next };
-  if (next) return { status: "free", current: null, next };
-  return { status: "free-done", current: null, next: null };
-}
-
-/** Görünüm için yardımcı: dakikadan "HH:MM" üret. */
-function fmtClock(min) {
-  const h = Math.floor(min / 60);
-  const m = min % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-}
-
-/**
- * Derslik adının kısa görünüm sürümü; isim "Mühendislik B-201" gibi geliyorsa
- * son token'ı oda adı olarak öne çıkartır.
- */
 function shortenClassroomLabel(name) {
   const text = String(name || "").trim();
   if (!text) return { primary: "?", secondary: "" };
@@ -107,142 +27,269 @@ function shortenClassroomLabel(name) {
   return { primary: room, secondary: building };
 }
 
-/**
- * Verilen dolu derslik için anlamlı en yakın boş alternatifi seçer.
- * Aynı bina/derslik kanadına yakın olanlara öncelik verir.
- */
-function pickNearestFreeAlternative(busyName, allClassrooms) {
-  const free = allClassrooms.filter(
-    (c) => c.name !== busyName && c.computed.status !== "busy"
-  );
-  if (!free.length) return null;
-  const lower = String(busyName || "").toLowerCase();
-  // Önce kelime eşleşmesi (aynı binayı paylaşan), sonra alfabetik en yakın.
-  const tokens = lower.split(/\s+/).filter((t) => t.length >= 3);
-  let best = null;
-  let bestScore = -1;
-  for (const cand of free) {
-    const candLower = String(cand.name || "").toLowerCase();
-    let score = 0;
-    for (const t of tokens) {
-      if (candLower.includes(t)) score += 2;
-    }
-    // Aynı sınıf serisi (B-201 → B-203 vb.) için kaba benzerlik
-    if (lower.length && candLower.length && lower.charAt(lower.length - 3) === candLower.charAt(candLower.length - 3)) {
-      score += 1;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = cand;
-    }
-  }
-  return best || free[0];
-}
-
 export default function CampusClassroomsScreen() {
+  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(insets.bottom, 12) + 16;
   const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [lastSyncLabel, setLastSyncLabel] = React.useState("");
   const [searchText, setSearchText] = React.useState("");
   const [expanded, setExpanded] = React.useState({});
-  const [tick, setTick] = React.useState(0);
+  const [loadError, setLoadError] = React.useState(null);
   const [data, setData] = React.useState({
-    serverNowIso: null,
+    viewMode: "student",
+    rooms: [],
+    isOfficialHoliday: false,
+    holiday: null,
     todayLabel: "",
-    todayWeekdayIndex: 1,
-    classrooms: [],
-    todayScheduleEntries: [],
-    todayEvents: [],
+    facultyAlerts: [],
+    unreadAlertCount: 0,
+    refreshIntervalSec: 60,
   });
+
+  const [refreshIntervalSec, setRefreshIntervalSec] = React.useState(60);
+  const fetchInFlightRef = React.useRef(false);
+
+  const loadStatus = React.useCallback((silent = false) => {
+    if (fetchInFlightRef.current && silent) return;
+    fetchInFlightRef.current = true;
+    if (silent) setRefreshing(true);
+    else setLoading(true);
+    getCampusClassroomsStatus()
+      .then((payload) => {
+        setLoadError(null);
+        const sec = Number(payload?.refreshIntervalSec) || 60;
+        setRefreshIntervalSec(sec);
+        setData(payload);
+        if (payload?.serverNowIso) {
+          const t = new Date(payload.serverNowIso);
+          setLastSyncLabel(
+            t.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+          );
+        }
+      })
+      .catch((err) => {
+        const msg =
+          err?.response?.data?.message ||
+          err?.message ||
+          "Sınıflar yüklenemedi. Backend çalışıyor mu? Aynı Wi‑Fi ve mobile/.env IP kontrol edin.";
+        setLoadError(msg);
+      })
+      .finally(() => {
+        fetchInFlightRef.current = false;
+        setLoading(false);
+        setRefreshing(false);
+      });
+  }, []);
 
   useFocusEffect(
     React.useCallback(() => {
-      setLoading(true);
-      getCampusClassroomsStatus()
-        .then((payload) => setData(payload))
-        .catch(() => {})
-        .finally(() => setLoading(false));
-    }, [])
+      loadStatus(false);
+      const ms = Math.max(1, refreshIntervalSec) * 1000;
+      const id = setInterval(() => loadStatus(true), ms);
+      return () => clearInterval(id);
+    }, [loadStatus, refreshIntervalSec])
   );
 
-  // Anlık etiketler değişsin diye dakikada bir yeniden render.
-  React.useEffect(() => {
-    const id = setInterval(() => setTick((x) => x + 1), 60 * 1000);
-    return () => clearInterval(id);
-  }, []);
+  const isAdminView = data.viewMode === "admin";
+  const isFacultyView = data.viewMode === "faculty";
+  const isHoliday = Boolean(data.isOfficialHoliday);
 
-  const rooms = React.useMemo(() => {
-    // 1) Ders kayıtlarındaki tekil derslik isimleri (öncelikli kaynak; bugün ders olan sınıflar)
-    const namesFromEntries = new Set(
-      (data.todayScheduleEntries || [])
-        .map((e) => String(e.classroom || "").trim())
-        .filter(Boolean)
-    );
-    // 2) Etkinlik konumları
-    for (const ev of data.todayEvents || []) {
-      const loc = String(ev.location || "").trim();
-      if (loc) namesFromEntries.add(loc);
-    }
-    // 3) Yönetici tarafından tanımlı sınıflar (Classroom tablosu) — bugün ders/etkinlik olmayanlar da listelensin.
-    for (const c of data.classrooms || []) {
-      const composed = [c.building, c.room].filter(Boolean).join(" ").trim();
-      if (composed) namesFromEntries.add(composed);
-    }
-
-    const now = new Date();
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-
-    const items = Array.from(namesFromEntries).map((name) => {
-      const lower = name.toLowerCase();
-      const entries = (data.todayScheduleEntries || []).filter(
-        (e) => String(e.classroom || "").trim() === name
-      );
-      const events = (data.todayEvents || []).filter((ev) => {
-        const loc = String(ev.location || "").trim().toLowerCase();
-        if (!loc) return false;
-        return loc === lower || loc.includes(lower) || lower.includes(loc);
-      });
-      const occupancy = buildOccupancyList(entries, events);
-      const computed = computeStatus(occupancy, nowMin);
-      const nextLabel = computed.next
-        ? `${computed.next.timeText} · ${computed.next.title}`
-        : null;
-      return {
-        name,
-        entries,
-        events,
-        occupancy,
-        computed,
-        nextLabel,
-      };
-    });
-
-    // Sıralama: önce DOLU (etkinlik için), sonra DOLU (ders için), sonra BOŞ.
-    items.sort((a, b) => {
-      const sa = a.computed.status === "busy" ? 0 : 1;
-      const sb = b.computed.status === "busy" ? 0 : 1;
-      if (sa !== sb) return sa - sb;
-      // Aynı statü içinde isim alfabetik
-      return a.name.localeCompare(b.name, "tr");
-    });
-
-    return items;
-    // tick bağımlılığı: dakika geçtikçe nowMin yeniden hesaplansın.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, tick]);
+  const occupancyStats = React.useMemo(() => {
+    if (isHoliday) return null;
+    const rooms = data.rooms || [];
+    const busy = rooms.filter((r) => r.computed?.status === "busy").length;
+    const free = rooms.filter((r) => r.computed?.status !== "busy").length;
+    return { busy, free, total: rooms.length };
+  }, [data.rooms, isHoliday]);
 
   const filtered = React.useMemo(() => {
+    const rooms = data.rooms || [];
     const q = searchText.trim().toLocaleLowerCase("tr");
     if (!q) return rooms;
-    return rooms.filter((r) => r.name.toLocaleLowerCase("tr").includes(q));
-  }, [rooms, searchText]);
+    return rooms.filter((r) => {
+      const hay = [r.name, r.faculty, r.department, r.building, r.room]
+        .filter(Boolean)
+        .join(" ")
+        .toLocaleLowerCase("tr");
+      return hay.includes(q);
+    });
+  }, [data.rooms, searchText]);
 
-  const summary = React.useMemo(() => {
-    const total = rooms.length;
-    const busy = rooms.filter((r) => r.computed.status === "busy").length;
-    const free = total - busy;
-    return { total, busy, free };
-  }, [rooms]);
+  const toggleExpand = (name) => {
+    setExpanded((p) => ({ ...p, [name]: !p[name] }));
+  };
+
+  const handleAlertPress = async (alert) => {
+    try {
+      await markFacultyAlertRead(alert.id);
+    } catch {
+      /* ignore */
+    }
+    goFacultyPlan(navigation);
+  };
+
+  const renderRoomCard = (item) => {
+    const { primary, secondary } = shortenClassroomLabel(item.name);
+    const isBusy = item.computed?.status === "busy";
+    const current = item.computed?.current;
+    const isEvent = current?.kind === "event";
+    const isOpen = !!expanded[item.name];
+    const systemLessons = item.lessonsToday || [];
+    const myLessons = item.myLessonsToday || [];
+
+    return (
+      <CampusCard>
+        <View style={styles.row}>
+          <View style={styles.roomTag}>
+            <Text style={styles.roomTagText}>{primary}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title} numberOfLines={2}>
+              {secondary || primary}
+            </Text>
+            {item.floorLabel ? (
+              <Text style={styles.muted}>{item.floorLabel}</Text>
+            ) : null}
+            {item.faculty ? <Text style={styles.muted}>{item.faculty}</Text> : null}
+          </View>
+          {!isHoliday ? (
+            <View style={[styles.statusPill, isBusy ? styles.statusBusy : styles.statusFree]}>
+              <View style={[styles.statusDot, isBusy ? styles.dotBusy : styles.dotFree]} />
+              <Text style={[styles.statusText, isBusy ? styles.statusTextBusy : styles.statusTextFree]}>
+                {isBusy ? "DOLU" : "BOŞ"}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        {!isHoliday && item.statusLabel ? (
+          <View style={[styles.statusBanner, isBusy ? styles.statusBannerBusy : styles.statusBannerFree]}>
+            <Text style={[styles.statusBannerText, isBusy ? styles.statusBannerTextBusy : styles.statusBannerTextFree]}>
+              {item.statusLabel}
+            </Text>
+          </View>
+        ) : null}
+
+        {!isHoliday && (item.hourlySlots || []).length > 0 ? (
+          <View style={styles.timelineWrap}>
+            <View style={styles.timelineTrack}>
+              <View
+                style={[
+                  styles.timelineFill,
+                  {
+                    width: `${Math.round((item.timelineBusyRatio || 0) * 100)}%`,
+                    backgroundColor: isBusy ? "#dc2626" : "#16a34a",
+                  },
+                ]}
+              />
+            </View>
+            <Text style={styles.timelineCaption}>
+              Bugünkü doluluk özeti (%{Math.round((item.timelineBusyRatio || 0) * 100)} dolu saat)
+            </Text>
+          </View>
+        ) : null}
+
+        {isAdminView && !isHoliday && (item.hourlySlots || []).length > 0 ? (
+          <View style={styles.adminNowRow}>
+            <MaterialCommunityIcons
+              name={isBusy ? "door-closed-lock" : "door-open"}
+              size={16}
+              color={isBusy ? "#b91c1c" : "#166534"}
+            />
+            <Text style={styles.adminNowText}>
+              {isBusy
+                ? `Şu an dolu${current?.timeText ? ` · ${current.timeText}` : ""}`
+                : item.freeWindowHint || "Şu an boş — ders programına göre"}
+            </Text>
+          </View>
+        ) : null}
+
+        {!isFacultyView && !isAdminView && item.hasMyLessonToday ? (
+          <View style={styles.myLessonBadge}>
+            <MaterialCommunityIcons name="book-open-variant" size={14} color={CAMPUS_COLORS.primaryDark} />
+            <Text style={styles.myLessonBadgeText}>Bugün burada dersiniz var</Text>
+          </View>
+        ) : null}
+
+        {current && !isHoliday ? (
+          <View style={[styles.currentBlock, isEvent && styles.currentEvent]}>
+            <Text style={styles.currentLabel}>Şu an</Text>
+            <Text style={styles.currentTitle}>{current.title}</Text>
+            <Text style={styles.currentMeta}>{current.timeText}</Text>
+          </View>
+        ) : null}
+
+        {!isBusy && !isHoliday && item.freeWindowHint ? (
+          <Text style={styles.freeHint}>{item.freeWindowHint}</Text>
+        ) : null}
+
+        {!isHoliday && systemLessons.length > 0 ? (
+          <View style={styles.lessonList}>
+            <Text style={styles.sectionMini}>Bugünkü dersler (sistem)</Text>
+            {systemLessons.map((l) => (
+              <View key={`sys-${l.id}`} style={styles.lessonRow}>
+                <Text style={styles.lessonTime}>{l.timeSlot}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.lessonTitle}>{l.courseName}</Text>
+                  {l.courseCode ? <Text style={styles.lessonSub}>{l.courseCode}</Text> : null}
+                  {l.classroom ? (
+                    <Text style={styles.lessonSub}>Derslik: {l.classroom}</Text>
+                  ) : null}
+                  {l.instructor ? (
+                    <Text style={styles.lessonSub}>Hoca: {l.instructor}</Text>
+                  ) : null}
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {!isFacultyView && !isAdminView && myLessons.length > 0 ? (
+          <View style={styles.myLessonList}>
+            <Text style={styles.sectionMini}>Sizin dersleriniz</Text>
+            {myLessons.map((l) => (
+              <View key={`my-${l.id}`} style={styles.lessonRow}>
+                <Text style={styles.lessonTime}>{l.timeSlot}</Text>
+                <Text style={styles.lessonTitle}>{l.courseName}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        <Pressable onPress={() => toggleExpand(item.name)} style={styles.expandRow}>
+          <MaterialCommunityIcons
+            name={isOpen ? "chevron-up" : "chevron-down"}
+            size={18}
+            color={CAMPUS_COLORS.subtext}
+          />
+          <Text style={styles.expandText}>
+            Saatlik doluluk ({(item.hourlySlots || []).length} saat)
+          </Text>
+        </Pressable>
+
+        {isOpen ? (
+          <View style={styles.dayList}>
+            {(item.hourlySlots || []).map((slot) => (
+              <View
+                key={slot.hour}
+                style={[
+                  styles.hourRow,
+                  slot.status === "busy" ? styles.hourBusy : styles.hourFree,
+                ]}
+              >
+                <Text style={styles.hourLabel}>{slot.hour}</Text>
+                <Text style={styles.hourStatus}>
+                  {slot.status === "busy" ? slot.label : "Boş"}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </CampusCard>
+    );
+  };
 
   if (loading) {
     return (
@@ -255,164 +302,60 @@ export default function CampusClassroomsScreen() {
     );
   }
 
-  const toggleExpand = (name) => {
-    setExpanded((p) => ({ ...p, [name]: !p[name] }));
-  };
-
-  const renderItem = ({ item }) => {
-    const { primary, secondary } = shortenClassroomLabel(item.name);
-    const isBusy = item.computed.status === "busy";
-    const current = item.computed.current;
-    const isEvent = current?.kind === "event";
-    const showAlternative = isBusy && isEvent;
-    const alternative = showAlternative ? pickNearestFreeAlternative(item.name, rooms) : null;
-    const isOpen = !!expanded[item.name];
-
-    return (
-      <CampusCard>
-        <View style={styles.row}>
-          <View style={styles.roomTag}>
-            <Text style={styles.roomTagText}>{primary}</Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.title} numberOfLines={2}>
-              {secondary || primary}
-            </Text>
-            {secondary ? (
-              <Text style={styles.muted}>{primary}</Text>
-            ) : null}
-          </View>
-          <View
-            style={[
-              styles.statusPill,
-              isBusy ? styles.statusBusy : styles.statusFree,
-            ]}
-          >
-            <View
-              style={[
-                styles.statusDot,
-                isBusy ? styles.dotBusy : styles.dotFree,
-              ]}
-            />
-            <Text
-              style={[
-                styles.statusText,
-                isBusy ? styles.statusTextBusy : styles.statusTextFree,
-              ]}
-            >
-              {isBusy ? "Dolu" : "Boş"}
-            </Text>
-          </View>
-        </View>
-
-        {current ? (
-          <View style={[styles.currentBlock, isEvent && styles.currentEvent]}>
-            <View style={styles.currentHead}>
-              <MaterialCommunityIcons
-                name={isEvent ? "calendar-star" : "book-open-variant"}
-                size={18}
-                color={isEvent ? "#7c2d12" : CAMPUS_COLORS.primaryDark}
-              />
-              <Text style={[styles.currentLabel, isEvent && styles.currentLabelEvent]}>
-                {isEvent ? "Şu anda etkinlik var" : "Şu anda ders var"}
-              </Text>
-            </View>
-            <Text style={styles.currentTitle}>{current.title}</Text>
-            <Text style={styles.currentMeta}>
-              {current.timeText}
-              {current.endMin
-                ? ` · ${fmtClock(current.endMin)} bitiyor`
-                : ""}
-            </Text>
-            {current.subtitle ? (
-              <Text style={styles.currentSubtitle}>{current.subtitle}</Text>
-            ) : null}
-            {alternative ? (
-              <View style={styles.altBlock}>
-                <MaterialCommunityIcons
-                  name="signal-distance-variant"
-                  size={16}
-                  color={CAMPUS_COLORS.primaryDark}
-                />
-                <Text style={styles.altText}>
-                  Bu sınıfta etkinlik olduğu için en yakın boş alternatif:{" "}
-                  <Text style={styles.altEmphasis}>{alternative.name}</Text>
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        ) : (
-          <View style={styles.freeBlock}>
-            <MaterialCommunityIcons
-              name="check-circle-outline"
-              size={18}
-              color={CAMPUS_COLORS.success || "#15803d"}
-            />
-            <Text style={styles.freeBlockText}>
-              Şu an müsait
-              {item.nextLabel ? ` · sıradaki: ${item.nextLabel}` : ""}
-            </Text>
-          </View>
-        )}
-
-        <Pressable onPress={() => toggleExpand(item.name)} style={styles.expandRow}>
-          <MaterialCommunityIcons
-            name={isOpen ? "chevron-up" : "chevron-down"}
-            size={18}
-            color={CAMPUS_COLORS.subtext}
-          />
-          <Text style={styles.expandText}>
-            Bugünün dolu saatleri ({item.occupancy.length})
-          </Text>
-        </Pressable>
-
-        {isOpen ? (
-          item.occupancy.length === 0 ? (
-            <Text style={styles.emptyDay}>
-              Bugün için bu sınıfta planlanmış ders veya etkinlik yok.
-            </Text>
-          ) : (
-            <View style={styles.dayList}>
-              {item.occupancy.map((slot, idx) => (
-                <View
-                  key={`${slot.kind}-${slot.raw?.id || idx}`}
-                  style={[
-                    styles.daySlot,
-                    slot.kind === "event" && styles.daySlotEvent,
-                  ]}
-                >
-                  <Text style={styles.daySlotTime}>{slot.timeText}</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.daySlotTitle}>{slot.title}</Text>
-                    {slot.subtitle ? (
-                      <Text style={styles.daySlotSub}>{slot.subtitle}</Text>
-                    ) : null}
-                  </View>
-                </View>
-              ))}
-            </View>
-          )
-        ) : null}
-      </CampusCard>
-    );
-  };
-
   return (
     <View style={styles.root}>
       <CampusDecorBackground />
       <View style={styles.summaryBar}>
-        <Text style={styles.summaryDay}>
-          {data.todayLabel || "Bugün"} · {summary.free} boş, {summary.busy} dolu / {summary.total} sınıf
-        </Text>
-        <Text style={styles.summaryHint}>
-          Dolu sınıflarda dersin/etkinliğin bitiş saati gösterilir; etkinlik halinde en yakın boş sınıf önerilir.
-        </Text>
+        {isHoliday ? (
+          <View style={styles.holidayBanner}>
+            <MaterialCommunityIcons name="flag" size={20} color="#b45309" />
+            <Text style={styles.holidayBannerText}>
+              {data.holiday?.message || "Bugün resmi bayramdır. Ders yapılmaz."}
+            </Text>
+          </View>
+        ) : (
+          <>
+            <Text style={styles.summaryDay}>
+              {isAdminView ? data.scopeLabel || "Tüm kampüs" : data.todayLabel || "Bugün"}
+              {occupancyStats
+                ? ` · ${occupancyStats.busy} dolu / ${occupancyStats.free} boş`
+                : ` · ${filtered.length} derslik`}
+            </Text>
+            <Text style={styles.liveHint}>
+              {isAdminView
+                ? "Ders programı + etkinliklerden canlı · üniversite geneli"
+                : "Sistemden canlı"}
+              {" · her "}
+              {refreshIntervalSec} sn güncellenir
+              {lastSyncLabel ? ` · son: ${lastSyncLabel}` : ""}
+              {refreshing ? " · yenileniyor…" : ""}
+            </Text>
+          </>
+        )}
       </View>
+
+      {isFacultyView && !isAdminView && (data.facultyAlerts || []).length > 0 ? (
+        <View style={styles.alertsWrap}>
+          {(data.facultyAlerts || []).slice(0, 3).map((a) => (
+            <Pressable key={a.id} style={styles.alertCard} onPress={() => handleAlertPress(a)}>
+              <MaterialCommunityIcons name="bell-alert" size={20} color="#b91c1c" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.alertTitle}>{a.title}</Text>
+                <Text style={styles.alertMsg} numberOfLines={3}>
+                  {a.message}
+                </Text>
+              </View>
+              <MaterialCommunityIcons name="chevron-right" size={20} color={CAMPUS_COLORS.subtext} />
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+
       <TextInput
         style={styles.search}
         value={searchText}
         onChangeText={setSearchText}
-        placeholder="Sınıf veya bina ara..."
+        placeholder={isAdminView ? "Fakülte, bina veya sınıf ara..." : "Sınıf veya bina ara..."}
         placeholderTextColor={CAMPUS_COLORS.subtext}
       />
       <FlatList
@@ -420,12 +363,18 @@ export default function CampusClassroomsScreen() {
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad }]}
         data={filtered}
         keyExtractor={(item) => item.name}
-        renderItem={renderItem}
+        renderItem={({ item }) => renderRoomCard(item)}
         ListEmptyComponent={
           <Text style={styles.empty}>
-            {searchText
-              ? "Aramayla eşleşen sınıf bulunamadı."
-              : "Henüz tanımlı sınıf veya bugün için planlanmış ders/etkinlik yok."}
+            {loadError
+              ? loadError
+              : searchText
+                ? "Aramayla eşleşen sınıf bulunamadı."
+                : isAdminView
+                  ? "Kampüs derslik listesi boş. Backend’de npm run align-classrooms ve npm run db:seed çalıştırın."
+                  : isFacultyView
+                    ? "Fakültenize bağlı sınıf bulunamadı."
+                    : "Fakültenize bağlı derslik listesi boş. Backend’de npm run align-classrooms veya npm run db:seed çalıştırın."}
           </Text>
         }
       />
@@ -448,12 +397,98 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     fontSize: 15,
   },
+  liveHint: {
+    marginTop: 6,
+    fontSize: 12,
+    color: CAMPUS_COLORS.subtext,
+    fontWeight: "600",
+    lineHeight: 17,
+  },
+  myLessonBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: CAMPUS_COLORS.softBlue,
+    alignSelf: "flex-start",
+  },
+  myLessonBadgeText: { fontSize: 12, fontWeight: "700", color: CAMPUS_COLORS.primaryDark },
+  sectionMini: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: CAMPUS_COLORS.subtext,
+    marginBottom: 6,
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  myLessonList: { marginTop: 10 },
+  currentLabel: { fontSize: 11, fontWeight: "700", color: CAMPUS_COLORS.subtext, marginBottom: 2 },
+  simBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: CAMPUS_COLORS.primary,
+    backgroundColor: CAMPUS_COLORS.primarySoft,
+    alignSelf: "flex-start",
+  },
+  simBtnText: { color: CAMPUS_COLORS.primaryDark, fontWeight: "700", fontSize: 13 },
+  freeHint: {
+    marginTop: 8,
+    fontSize: 12,
+    color: "#166534",
+    fontWeight: "600",
+    lineHeight: 17,
+  },
   summaryHint: {
     color: CAMPUS_COLORS.subtext,
     fontSize: 12,
     marginTop: 4,
     lineHeight: 17,
   },
+  holidayBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#fffbeb",
+    borderWidth: 1,
+    borderColor: "#fcd34d",
+    borderRadius: 12,
+    padding: 12,
+  },
+  holidayBannerText: {
+    flex: 1,
+    color: "#92400e",
+    fontWeight: "700",
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  holidayRoom: {
+    marginTop: 10,
+    color: "#92400e",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  alertsWrap: { paddingHorizontal: 16, gap: 8, marginBottom: 4 },
+  alertCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    backgroundColor: "#fef2f2",
+    borderWidth: 1,
+    borderColor: "#fecaca",
+    borderRadius: 12,
+    padding: 12,
+  },
+  alertTitle: { color: "#991b1b", fontWeight: "800", fontSize: 13 },
+  alertMsg: { color: CAMPUS_COLORS.text, fontSize: 12, marginTop: 4, lineHeight: 17 },
   search: {
     marginHorizontal: 16,
     marginTop: 8,
@@ -491,20 +526,49 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: 1,
   },
-  statusBusy: {
-    backgroundColor: "#fef2f2",
-    borderColor: "#fecaca",
+  statusBusy: { backgroundColor: "#fef2f2", borderColor: "#dc2626" },
+  statusFree: { backgroundColor: "#ecfdf5", borderColor: "#16a34a" },
+  statusBanner: {
+    marginTop: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
   },
-  statusFree: {
-    backgroundColor: "#ecfdf5",
-    borderColor: "#bbf7d0",
+  statusBannerBusy: { backgroundColor: "#fef2f2", borderColor: "#dc2626" },
+  statusBannerFree: { backgroundColor: "#f0fdf4", borderColor: "#16a34a" },
+  statusBannerText: { fontSize: 14, fontWeight: "700", lineHeight: 20 },
+  statusBannerTextBusy: { color: "#b91c1c" },
+  statusBannerTextFree: { color: "#166534" },
+  timelineWrap: { marginTop: 12 },
+  timelineTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: CAMPUS_COLORS.border,
+    overflow: "hidden",
   },
+  timelineFill: { height: "100%", borderRadius: 4 },
+  timelineCaption: { marginTop: 6, fontSize: 11, color: CAMPUS_COLORS.subtext, fontWeight: "600" },
+  adminNowRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: "#f8fafc",
+    borderWidth: 1,
+    borderColor: CAMPUS_COLORS.border,
+  },
+  adminNowText: { flex: 1, fontSize: 12, fontWeight: "700", color: CAMPUS_COLORS.text, lineHeight: 17 },
+  statusLesson: { backgroundColor: CAMPUS_COLORS.primarySoft, borderColor: CAMPUS_COLORS.border },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
   dotBusy: { backgroundColor: "#dc2626" },
   dotFree: { backgroundColor: "#15803d" },
   statusText: { fontWeight: "800", fontSize: 12 },
   statusTextBusy: { color: "#b91c1c" },
   statusTextFree: { color: "#166534" },
+  statusLessonText: { color: CAMPUS_COLORS.primaryDark, fontWeight: "800", fontSize: 11 },
   currentBlock: {
     marginTop: 12,
     backgroundColor: "#fff7ed",
@@ -513,67 +577,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#fed7aa",
   },
-  currentEvent: {
-    backgroundColor: "#fee2e2",
-    borderColor: "#fecaca",
-  },
-  currentHead: { flexDirection: "row", alignItems: "center", gap: 6 },
-  currentLabel: {
-    color: CAMPUS_COLORS.primaryDark,
-    fontWeight: "800",
-    fontSize: 12,
-  },
-  currentLabelEvent: { color: "#7c2d12" },
-  currentTitle: {
-    marginTop: 6,
-    color: CAMPUS_COLORS.text,
-    fontWeight: "700",
-    fontSize: 15,
-  },
-  currentMeta: {
-    color: CAMPUS_COLORS.subtext,
-    marginTop: 4,
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  currentSubtitle: {
-    color: CAMPUS_COLORS.text,
-    marginTop: 4,
-    fontSize: 13,
-  },
-  altBlock: {
-    marginTop: 10,
-    backgroundColor: "#eef2ff",
-    borderRadius: 10,
-    padding: 10,
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 8,
-    borderWidth: 1,
-    borderColor: "#c7d2fe",
-  },
-  altText: { flex: 1, color: CAMPUS_COLORS.text, fontSize: 13, lineHeight: 19 },
-  altEmphasis: { fontWeight: "800", color: CAMPUS_COLORS.primaryDark },
-  freeBlock: {
-    marginTop: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  freeBlockText: { color: CAMPUS_COLORS.text, fontSize: 13, fontWeight: "600", flex: 1 },
-  expandRow: {
-    marginTop: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
+  currentEvent: { backgroundColor: "#fee2e2", borderColor: "#fecaca" },
+  currentTitle: { color: CAMPUS_COLORS.text, fontWeight: "700", fontSize: 15 },
+  currentMeta: { color: CAMPUS_COLORS.subtext, marginTop: 4, fontSize: 13 },
+  expandRow: { marginTop: 12, flexDirection: "row", alignItems: "center", gap: 6 },
   expandText: { color: CAMPUS_COLORS.subtext, fontSize: 12, fontWeight: "700" },
-  emptyDay: {
-    marginTop: 8,
-    color: CAMPUS_COLORS.subtext,
-    fontSize: 13,
-    fontStyle: "italic",
-  },
   dayList: { marginTop: 8, gap: 6 },
   daySlot: {
     flexDirection: "row",
@@ -586,18 +594,45 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: CAMPUS_COLORS.border,
   },
-  daySlotEvent: {
-    backgroundColor: "#fff1f2",
-    borderColor: "#fecaca",
-  },
-  daySlotTime: {
-    color: CAMPUS_COLORS.primaryDark,
-    fontWeight: "800",
-    fontSize: 12,
-    width: 88,
-  },
+  daySlotTime: { color: CAMPUS_COLORS.primaryDark, fontWeight: "800", fontSize: 12, width: 88 },
   daySlotTitle: { color: CAMPUS_COLORS.text, fontWeight: "700", fontSize: 13 },
   daySlotSub: { color: CAMPUS_COLORS.subtext, fontSize: 12, marginTop: 2 },
+  hourRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  hourBusy: { backgroundColor: "#fef2f2", borderColor: "#fecaca" },
+  hourFree: { backgroundColor: "#ecfdf5", borderColor: "#bbf7d0" },
+  hourLabel: { fontWeight: "800", color: CAMPUS_COLORS.text, fontSize: 12 },
+  hourStatus: { fontSize: 12, color: CAMPUS_COLORS.subtext, fontWeight: "600", flex: 1, textAlign: "right" },
+  lessonList: { marginTop: 10, gap: 6 },
+  lessonRow: {
+    flexDirection: "row",
+    gap: 10,
+    padding: 10,
+    backgroundColor: CAMPUS_COLORS.primarySoft,
+    borderRadius: 10,
+  },
+  lessonTime: { fontWeight: "800", color: CAMPUS_COLORS.primaryDark, width: 100, fontSize: 12 },
+  lessonTitle: { fontWeight: "700", color: CAMPUS_COLORS.text, fontSize: 14 },
+  lessonSub: { color: CAMPUS_COLORS.subtext, fontSize: 12, marginTop: 2 },
+  noLessonToday: { marginTop: 10, color: CAMPUS_COLORS.subtext, fontSize: 13 },
+  eventBlock: {
+    marginTop: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#fff1f2",
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#fecaca",
+  },
+  eventText: { flex: 1, color: "#7c2d12", fontSize: 12, fontWeight: "600" },
   empty: {
     textAlign: "center",
     color: CAMPUS_COLORS.subtext,

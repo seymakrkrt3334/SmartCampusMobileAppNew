@@ -1,4 +1,6 @@
 const { PrismaClient } = require("@prisma/client");
+const { assertClassroomFree } = require("../utils/classroomAvailability");
+const { notifyFacultyOnEventCreated } = require("../utils/facultyAlerts");
 
 const prisma = new PrismaClient();
 
@@ -12,6 +14,16 @@ const createEvent = async (req, res) => {
       return res.status(400).json({
         message: "Title, content, and date are required.",
       });
+    }
+
+    const roomCheck = await assertClassroomFree(prisma, {
+      location: location || "Campus",
+      date,
+      timeSlot: req.body.timeSlot,
+      dayOfWeek: req.body.dayOfWeek,
+    });
+    if (!roomCheck.ok) {
+      return res.status(409).json({ message: roomCheck.message });
     }
 
     const event = await prisma.event.create({
@@ -34,6 +46,8 @@ const createEvent = async (req, res) => {
         },
       },
     });
+
+    notifyFacultyOnEventCreated(event).catch(() => {});
 
     return res.status(201).json({
       message: "Event created successfully.",

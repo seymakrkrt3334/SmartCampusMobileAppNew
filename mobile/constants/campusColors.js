@@ -29,6 +29,7 @@ const CAMPUS_COLORS = {
   /** Takvim ızgarası (ders blokları) */
   scheduleBlock: "#3B82F6",
   scheduleBlockLab: "#8B5CF6",
+  scheduleBlockMakeup: "#EA580C",
   nowLine: "#EF4444",
 
   /** Dekor gradyanları (CampusDecorBackground) */

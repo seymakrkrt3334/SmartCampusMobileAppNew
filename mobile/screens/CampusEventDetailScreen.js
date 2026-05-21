@@ -1,26 +1,29 @@
 import React from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { useNavigation } from "@react-navigation/native";
 import CampusCard from "../components/CampusCard";
 import CAMPUS_COLORS from "../constants/campusColors";
+import { safeGoBack } from "../navigation/stackHeaderOptions";
 
 export default function CampusEventDetailScreen({ route }) {
-  const { item } = route.params;
+  const navigation = useNavigation();
+  const item = route.params?.item;
+
+  if (!item) {
+    safeGoBack(navigation);
+    return null;
+  }
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <CampusCard>
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>Campus Event</Text>
+          <Text style={styles.badgeText}>Etkinlik</Text>
         </View>
         <Text style={styles.title}>{item.title}</Text>
-        <Text style={styles.meta}>{new Date(item.date).toLocaleString()}</Text>
+        <Text style={styles.meta}>{new Date(item.date).toLocaleString("tr-TR")}</Text>
+        {item.location ? <Text style={styles.location}>{item.location}</Text> : null}
         <Text style={styles.body}>{item.description || item.content}</Text>
-        <Pressable
-          style={styles.button}
-          onPress={() => Alert.alert("Success", "You joined the event.")}
-        >
-          <Text style={styles.buttonText}>Join Event</Text>
-        </Pressable>
       </CampusCard>
     </ScrollView>
   );
@@ -39,13 +42,7 @@ const styles = StyleSheet.create({
   },
   badgeText: { color: "#15803D", fontWeight: "700", fontSize: 12 },
   title: { color: CAMPUS_COLORS.text, fontSize: 22, fontWeight: "800", marginBottom: 8 },
-  meta: { color: CAMPUS_COLORS.subtext, marginBottom: 12 },
-  body: { color: CAMPUS_COLORS.text, lineHeight: 22, marginBottom: 14 },
-  button: {
-    backgroundColor: CAMPUS_COLORS.primary,
-    borderRadius: 10,
-    alignItems: "center",
-    paddingVertical: 12,
-  },
-  buttonText: { color: "#fff", fontWeight: "700" },
+  meta: { color: CAMPUS_COLORS.subtext, marginBottom: 6 },
+  location: { color: CAMPUS_COLORS.subtext, marginBottom: 12, fontWeight: "600" },
+  body: { color: CAMPUS_COLORS.text, lineHeight: 22 },
 });

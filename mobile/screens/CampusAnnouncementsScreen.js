@@ -63,17 +63,17 @@ export default function CampusAnnouncementsScreen({ navigation }) {
   };
 
   const handleDelete = (id) => {
-    Alert.alert("Delete Announcement", "Are you sure?", [
-      { text: "Cancel", style: "cancel" },
+    Alert.alert("Duyuruyu sil", "Emin misiniz?", [
+      { text: "İptal", style: "cancel" },
       {
-        text: "Delete",
+        text: "Sil",
         style: "destructive",
         onPress: async () => {
           try {
             await deleteCampusAnnouncement(id);
             await loadAnnouncements();
           } catch {
-            Alert.alert("Error", "Delete failed.");
+            Alert.alert("Hata", "Silinemedi.");
           }
         },
       },
@@ -101,14 +101,10 @@ export default function CampusAnnouncementsScreen({ navigation }) {
     <View style={styles.root}>
       <CampusDecorBackground />
       <View style={styles.container}>
-      <View style={styles.headerWrap}>
-        <Text style={styles.headerTitle}>Kampüs Duyuruları</Text>
-        <Text style={styles.headerSub}>Tüm resmi içerikleri burada görebilirsin.</Text>
-      </View>
       {canEdit ? (
         <Pressable
           style={styles.addButton}
-          onPress={() => navigation.navigate("CampusAddAnnouncement")}
+          onPress={() => navigation.push("CampusAddAnnouncement")}
         >
           <Text style={styles.addButtonText}>+ Duyuru Ekle</Text>
         </Pressable>

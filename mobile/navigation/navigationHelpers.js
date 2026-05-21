@@ -1,3 +1,6 @@
+import { CommonActions } from "@react-navigation/native";
+import { navigateFromRoot } from "./rootNavigation";
+
 export function findStudentTabNavigator(navigation) {
   let nav = navigation;
   while (nav) {
@@ -42,12 +45,61 @@ export function goCampusSchedule(navigation) {
   navigation.navigate("CampusSchedule");
 }
 
-export function goCampusClassrooms(navigation) {
-  if (findStudentTabNavigator(navigation)) {
-    navigation.navigate("MenuTab", { screen: "CampusClassrooms" });
+/** Sınıflar sekmesi: derslik listesi (CampusClassrooms). Etkinlik/duyuru stack’ini sıfırlar. */
+export function resetMenuTabToClassrooms(navigation) {
+  const tabNav = findStudentTabNavigator(navigation) || navigation;
+  const state = tabNav.getState?.();
+  if (!state?.routes?.length) {
+    tabNav.navigate?.("MenuTab", { screen: "CampusClassrooms" });
     return;
   }
-  navigateStudentMainNested(navigation, "MenuTab", "CampusClassrooms");
+  const menuIndex = state.routes.findIndex((r) => r.name === "MenuTab");
+  if (menuIndex < 0) {
+    tabNav.navigate("MenuTab", { screen: "CampusClassrooms" });
+    return;
+  }
+  tabNav.dispatch(
+    CommonActions.reset({
+      index: menuIndex,
+      routes: state.routes.map((route) =>
+        route.name === "MenuTab"
+          ? {
+              name: "MenuTab",
+              state: {
+                index: 0,
+                routes: [{ name: "CampusClassrooms" }],
+              },
+            }
+          : { ...route }
+      ),
+    })
+  );
+}
+
+export function goCampusClassrooms(navigation) {
+  const tabNav = findStudentTabNavigator(navigation);
+  if (tabNav) {
+    tabNav.navigate("MenuTab", { screen: "CampusClassrooms" });
+    return;
+  }
+  let nav = navigation;
+  while (nav?.getParent) {
+    const names = nav.getState?.()?.routeNames || [];
+    if (names.includes("CampusClassrooms")) {
+      nav.navigate("CampusClassrooms");
+      return;
+    }
+    if (names.includes("FacultyHome") || names.includes("StudentMain")) {
+      nav.navigate("CampusClassrooms");
+      return;
+    }
+    nav = nav.getParent();
+  }
+  if (navigation?.navigate) {
+    navigation.navigate("CampusClassrooms");
+    return;
+  }
+  navigateFromRoot("CampusClassrooms");
 }
 
 export function goFeedback(navigation) {
@@ -74,10 +126,38 @@ export function goCampusEventDetail(navigation, item) {
   navigateStudentMainNested(navigation, "HomeTab", "CampusEventDetail", { item });
 }
 
+export function goNotifications() {
+  navigateFromRoot("Notifications");
+}
+
+/** @param {{ noteId?: number, fromNotification?: boolean }} [options] */
+export function goAdminDailyNotes(options = {}) {
+  const params = {};
+  if (options.noteId != null && !Number.isNaN(Number(options.noteId))) {
+    params.noteId = Number(options.noteId);
+  }
+  if (options.fromNotification) params.fromNotification = true;
+  navigateFromRoot("AdminDailyNotes", Object.keys(params).length ? params : undefined);
+}
+
 export function goCampusAddAnnouncement(navigation) {
   if (findStudentTabNavigator(navigation)) {
     navigation.navigate("MenuTab", { screen: "CampusAddAnnouncement" });
     return;
   }
   navigateStudentMainNested(navigation, "MenuTab", "CampusAddAnnouncement");
+}
+
+export function goFacultyPlan(navigation) {
+  navigation.navigate("FacultyPlan");
+}
+
+/** Alt sekmeden veya iç sayfadan Kampüs ana sayfasına (Campus Hub) döner. */
+export function goCampusHub(navigation) {
+  const tabNav = findStudentTabNavigator(navigation);
+  if (tabNav) {
+    tabNav.navigate("HomeTab", { screen: "CampusHome" });
+    return;
+  }
+  navigateStudentMainNested(navigation, "HomeTab", "CampusHome");
 }

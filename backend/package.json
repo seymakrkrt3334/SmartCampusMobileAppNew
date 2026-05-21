@@ -5,12 +5,23 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
+    "stop": "node scripts/free-port.js",
+    "restart": "node scripts/free-port.js && node index.js",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:seed": "prisma db seed",
     "db:docker": "docker compose up -d",
     "db:docker:down": "docker compose down",
     "db:check": "node scripts/verify-db.js",
+    "setup": "node scripts/setup-all.js",
+    "export-accounts": "node scripts/export-demo-accounts.js",
+    "align-classrooms": "node scripts/align-classrooms.js",
+    "seed-classrooms": "node prisma/seedDenseClassrooms.js",
+    "seed-notifications": "node scripts/seed-notifications.js",
+    "seed-faculty-schedules": "node scripts/seed-faculty-schedules.js",
+    "export-faculty": "node scripts/export-faculty-accounts.js",
+    "fix-faculty-names": "node scripts/fix-faculty-names.js",
+    "rehash-passwords": "node scripts/rehash-demo-passwords.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "prisma": {
@@ -27,7 +38,8 @@
     "dotenv": "^17.4.1",
     "express": "^5.2.1",
     "firebase-admin": "^13.8.0",
-    "jsonwebtoken": "^9.0.3"
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.1.1"
   },
   "devDependencies": {
     "prisma": "^5.22.0"

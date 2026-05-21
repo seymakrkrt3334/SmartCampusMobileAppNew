@@ -15,7 +15,9 @@ function weekdayIndexFromLabel(dayOfWeek) {
 
 function normalizeLessonKind(raw) {
   const v = String(raw || "THEORY").trim().toUpperCase();
-  return v === "LAB" ? "LAB" : "THEORY";
+  if (v === "LAB") return "LAB";
+  if (v === "MAKEUP" || v === "EXTRA") return "MAKEUP";
+  return "THEORY";
 }
 
 module.exports = {

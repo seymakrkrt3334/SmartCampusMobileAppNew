@@ -1,4 +1,15 @@
 const { PrismaClient } = require("@prisma/client");
+const { createAppNotification } = require("../utils/appNotifications");
+const {
+  studentMayMessageFaculty,
+  getMessagingStudentsForFaculty,
+} = require("../utils/studentMessagingInstructors");
+const {
+  buildRecipientOptionsForRole,
+  resolveBulkRecipients,
+  sendOneFeedbackMessage,
+  sendFeedbackBroadcast,
+} = require("../utils/feedbackMessaging");
 
 const prisma = new PrismaClient();
 const allowedStatuses = ["PENDING", "REVIEWING", "RESOLVED"];
@@ -12,7 +23,7 @@ const userPublic = {
 
 function messagingAllowed(senderRole, recipientRole) {
   if (senderRole === "STUDENT") {
-    return recipientRole === "FACULTY" || recipientRole === "ADMIN";
+    return recipientRole === "FACULTY";
   }
   if (senderRole === "FACULTY") {
     return recipientRole === "ADMIN" || recipientRole === "STUDENT";
@@ -59,13 +70,33 @@ async function resolveRecipientFromInput(recipientUserId, recipientLogin) {
 /** Yeni mesaj: gönderen → alıcı rol eşlemesi */
 const createFeedback = async (req, res) => {
   try {
-    const { title, message, recipientUserId, recipientLogin } = req.body;
+    const { title, message, recipientUserId, recipientLogin, recipientTarget } = req.body;
     const userId = req.user.id;
     const senderRole = req.user.role;
 
     if (!title || !message) {
       return res.status(400).json({
         message: "Başlık ve mesaj zorunludur.",
+      });
+    }
+
+    const bulkTarget = String(recipientTarget || "").trim();
+    if (bulkTarget) {
+      const recipients = await resolveBulkRecipients(senderRole, userId, bulkTarget);
+      if (!recipients.length) {
+        return res.status(400).json({ message: "Toplu gönderim için alıcı bulunamadı." });
+      }
+      const sent = await sendFeedbackBroadcast({
+        senderId: userId,
+        senderRole,
+        recipients,
+        title,
+        message,
+      });
+      return res.status(201).json({
+        message: `${sent} kişiye mesaj gönderildi.`,
+        bulk: true,
+        sentCount: sent,
       });
     }
 
@@ -81,26 +112,48 @@ const createFeedback = async (req, res) => {
       return res.status(400).json({ message: "Kendinize mesaj gönderemezsiniz." });
     }
 
-    if (!messagingAllowed(senderRole, recipient.role)) {
+    if (senderRole === "STUDENT" && recipient.role === "ADMIN") {
       return res.status(403).json({
-        message: "Bu kullanıcıya bu rol ile mesaj gönderemezsiniz (öğrenci→öğretmen/yönetici; öğretmen→yönetici/öğrenci; yönetici→öğrenci/öğretmen).",
+        message: "Yöneticiye mesaj gönderilemez. Yalnızca dersinizin öğretim üyesini seçin.",
       });
     }
 
-    const created = await prisma.feedback.create({
-      data: {
-        userId,
-        recipientUserId: recipient.id,
-        title: String(title).trim().slice(0, 200),
-        message: String(message).trim().slice(0, 8000),
-        parentId: null,
-        threadRootId: null,
-      },
-    });
+    if (!messagingAllowed(senderRole, recipient.role)) {
+      return res.status(403).json({
+        message:
+          "Bu kullanıcıya mesaj gönderemezsiniz. Öğrenci → öğretmen; öğretmen → öğrenci veya yönetici; yönetici → öğrenci veya öğretmen.",
+      });
+    }
 
-    await prisma.feedback.update({
-      where: { id: created.id },
-      data: { threadRootId: created.id },
+    if (senderRole === "FACULTY" && recipient.role === "STUDENT") {
+      const allowedStudents = await getMessagingStudentsForFaculty(userId);
+      if (!allowedStudents.some((s) => s.id === recipient.id)) {
+        return res.status(403).json({
+          message: "Bu öğrenciye mesaj gönderemezsiniz. Yalnızca atandığınız sınıflardaki öğrencilere yazabilirsiniz.",
+        });
+      }
+    }
+
+    if (senderRole === "STUDENT" && recipient.role === "FACULTY") {
+      const ok = await studentMayMessageFaculty(userId, recipient.id);
+      if (!ok) {
+        return res.status(403).json({
+          message:
+            "Bu öğretim üyesine mesaj gönderemezsiniz. Yalnızca ders programınızdaki öğretim üyelerine yazabilirsiniz.",
+        });
+      }
+    }
+
+    const sender = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { name: true },
+    });
+    const created = await sendOneFeedbackMessage({
+      senderId: userId,
+      senderName: sender?.name,
+      recipient,
+      title,
+      message,
     });
 
     const feedback = await prisma.feedback.findUnique({
@@ -180,6 +233,43 @@ const replyToFeedback = async (req, res) => {
       include: { user: { select: userPublic }, recipient: { select: userPublic } },
     });
 
+    const sender = await prisma.user.findUnique({
+      where: { id: me },
+      select: { name: true },
+    });
+    const otherUser = await prisma.user.findUnique({
+      where: { id: other },
+      select: { role: true },
+    });
+    if (otherUser?.role === "STUDENT") {
+      createAppNotification({
+        userId: other,
+        type: "MESSAGE",
+        title: `Hocanız ${sender?.name || "Öğretim üyesi"} mesajınızı yanıtladı`,
+        body: String(message).trim().slice(0, 220),
+        linkKind: "feedback",
+        linkId: created.id,
+      }).catch(() => {});
+    } else if (otherUser?.role === "FACULTY") {
+      createAppNotification({
+        userId: other,
+        type: "MESSAGE",
+        title: "Yeni bir mesajınız var",
+        body: `${sender?.name || "Öğrenci"}: ${String(message).trim().slice(0, 200)}`,
+        linkKind: "feedback",
+        linkId: created.id,
+      }).catch(() => {});
+    } else {
+      createAppNotification({
+        userId: other,
+        type: "MESSAGE",
+        title: replyTitle.slice(0, 120),
+        body: `${sender?.name || "Bir kullanıcı"}: ${String(message).trim().slice(0, 200)}`,
+        linkKind: "feedback",
+        linkId: created.id,
+      }).catch(() => {});
+    }
+
     return res.status(201).json({
       message: "Yanıt gönderildi.",
       feedback,
@@ -216,50 +306,12 @@ const getRecipientOptions = async (req, res) => {
       );
     };
 
-    if (role === "STUDENT") {
-      const [admins, faculty] = await Promise.all([
-        prisma.user.findMany({
-          where: { role: "ADMIN", NOT: { id: me } },
-          select: { ...userPublic, studentNumber: true },
-        }),
-        prisma.user.findMany({
-          where: { role: "FACULTY", NOT: { id: me } },
-          select: { ...userPublic, studentNumber: true },
-          orderBy: { name: "asc" },
-          take: 80,
-        }),
-      ]);
-      const list = [...admins, ...faculty].filter(nameEmailFilter);
-      return res.status(200).json({ options: list });
-    }
-
-    if (role === "FACULTY") {
-      const admins = await prisma.user.findMany({
-        where: { role: "ADMIN", NOT: { id: me } },
-        select: { ...userPublic, studentNumber: true },
-      });
-      const students = await prisma.user.findMany({
-        where: { role: "STUDENT", NOT: { id: me } },
-        select: { ...userPublic, studentNumber: true },
-        orderBy: { id: "desc" },
-        take: 120,
-      });
-      const list = [...admins, ...students].filter(nameEmailFilter);
-      return res.status(200).json({ options: list });
-    }
-
-    if (role === "ADMIN") {
-      const users = await prisma.user.findMany({
-        where: {
-          NOT: { id: me },
-          OR: [{ role: "STUDENT" }, { role: "FACULTY" }],
-        },
-        select: { ...userPublic, studentNumber: true },
-        orderBy: [{ role: "asc" }, { name: "asc" }],
-        take: 200,
-      });
-      return res.status(200).json({ options: users.filter(nameEmailFilter) });
-    }
+    const options = await buildRecipientOptionsForRole(role, me, q);
+    const filtered = options.filter((u) => {
+      if (u.isBulk) return nameEmailFilter({ ...u, email: u.name });
+      return nameEmailFilter(u);
+    });
+    return res.status(200).json({ options: filtered });
 
     return res.status(403).json({ message: "Alıcı listesi bu rol için tanımlı değil." });
   } catch (error) {
@@ -273,8 +325,8 @@ const getRecipientOptions = async (req, res) => {
 const getMyFeedbacks = async (req, res) => {
   try {
     const userId = req.user.id;
+    const role = req.user.role;
 
-    // Mesaj kutusuna girince kullanıcıya gelen bekleyen mesajları "görüldü/işleniyor" say.
     await prisma.feedback.updateMany({
       where: {
         recipientUserId: userId,
@@ -283,10 +335,12 @@ const getMyFeedbacks = async (req, res) => {
       data: { status: "REVIEWING" },
     });
 
+    const baseWhere = {
+      OR: [{ userId }, { recipientUserId: userId }],
+    };
+
     const feedbacks = await prisma.feedback.findMany({
-      where: {
-        OR: [{ userId }, { recipientUserId: userId }],
-      },
+      where: baseWhere,
       include: {
         user: { select: userPublic },
         recipient: { select: userPublic },
