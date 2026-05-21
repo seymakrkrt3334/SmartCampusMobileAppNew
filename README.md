@@ -83,7 +83,7 @@ npx prisma db seed
 - Campus Schedule
 - Campus Classrooms
 
-## 6) Sik hata cozumleri
+## 6) Sık hata cozumleri
 
 - `P1001 Can't reach database`: PostgreSQL servisi acik degil veya `DATABASE_URL` yanlis.
 - `Invalid token`: tekrar login olun.
